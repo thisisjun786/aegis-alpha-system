@@ -410,7 +410,9 @@ contract. This is a new embedded implementation, not a port of retired SQLite.
   ex-date: `norgate.dividends@1` (cash as paid, ex-date the next session) and
   `norgate.capital_adjustments@1` (the step of `unadjusted_close / close`, beyond one part in
   a million). Both read neighbouring rows, so their partition date is always NULL and a spec
-  pins every part. `norgate.status@1` reads master listings and delistings, a delisting
+  pins every part. A dividend whose ex-date session sits in another part names that row as
+  its second source (`_aas_also_pin`): ingested at the later `sl:` link, with an
+  `evidence_source` flag naming it. `norgate.status@1` reads master listings and delistings, a delisting
   known no earlier than the last session. `fmp.dividends@1` and `fmp.splits@1` share
   `fmp.revision_runs` with the FMP prices; a key with two values at one instant is never
   selected, because FMP lists two payments on one ex-date that way.

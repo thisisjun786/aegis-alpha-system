@@ -639,7 +639,10 @@ part를 함께 pin한다. `CAPITAL` close는 비조정 close를 그 뒤 모든 �
   기준 배당에 그 행의 `unadjusted_close / close`를 곱하고, 세 입력의 정밀도인 binary32로 반올림해
   `float_shortest@1`에 넘긴다. 통화는 `USD`다. 배당·close·비조정 close 중 하나라도 유한한 양수가 아니면
   `invalid`이고 금액을 남기지 않는다(음수 배당도 그렇다). 다음 행의 `date`가 0시가 아니면 ex-date가 없어
-  그 행은 거부된다. 원천 자료실의 `market-canonical-market-data-6af78d02*` 배당 표는 같은
+  그 행은 거부된다. 다음 세션이 다른 pin된 part에 있으면 그 행이 배당의 두 번째 원천이다. 매퍼가 그 행을
+  `_aas_also_pin`/`_aas_also_row_hash`로 내면 엔진은 수집 시각을 두 원천의 `sl:` 연결 시각 중 늦은 쪽으로
+  두고, 두 번째 원천의 `sl:` 연결과 행 해시를 매퍼 `name@major`의 `evidence_source` 품질 플래그 detail에
+  남겨 계보가 두 원천을 모두 가리키게 한다. 원천 자료실의 `market-canonical-market-data-6af78d02*` 배당 표는 같은
   배당을 배당 행 자신의 날짜와 자본 기준 금액으로만 담으므로 ex-date와 지급액을 낼 수 없어 승격하지 않는다.
 - `norgate.capital_adjustments@1`은 자본 계수 `f = unadjusted_close / close`가 바뀌는 세션을 고른다.
   `ratio`는 계수가 있는 직전 행의 `f`를 이 행의 `f`로 나눈 값, 곧 Norgate가 `CAPITAL`에 접는 그 ex-date의 모든 자본
@@ -3497,3 +3500,4 @@ checksum은 테스트에 기록된 값으로 고정된다.
 | DV-635 | Qveris에서 execution ID 없이 5xx를 받은 미정산 page가 있는 ask는 `transient`로 센다 | `tests/data/test_qveris_transient.py::test_a_5xx_page_without_usage_is_a_transient_candidate` | 구현 |
 | DV-636 | 유지보수 보고의 `outcome_classes`는 sec·fred·qveris마다 같은 키 `failed`·`empty`·`transient`로 그 단계의 수를 싣는다 | `tests/application/test_maintain.py::test_the_report_counts_failed_empty_and_transient_per_us_provider` | 구현 |
 | DV-637 | 유지보수 보고의 `outcome_classes`는 dart에도 같은 키로 그 단계의 수를 싣는다 | `tests/application/test_maintain.py::test_the_report_counts_failed_empty_and_transient_for_dart` | 구현 |
+| DV-638 | 다음 part의 세션에서 ex-date를 얻은 `norgate.dividends@1` 행은 자기 원천을 유지하고 이웃 원천의 `sl:` 연결과 행 해시를 `evidence_source` 플래그로 남기며, 두 연결 시각 중 늦은 쪽을 수집 시각으로 쓴다. 한 part 안의 배당은 그 플래그가 없다 | `tests/storage/test_us_actions.py::test_norgate_dividend_ex_date_from_another_part_records_both_sources` | 구현 |
