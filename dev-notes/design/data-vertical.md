@@ -3489,3 +3489,11 @@ checksum은 테스트에 기록된 값으로 고정된다.
 | DV-627 | 유지보수 promote 단계는 DuckDB 메모리 한도를 `PROMOTE_MEMORY_BYTES` 이하로 낮춘 채 원천을 계획·게시하고 끝나면 연결을 설치본의 한도(`reset_market_limits`)로 되돌린다 | `tests/storage/test_maintain_promotion.py::test_a_pass_promotes_under_the_lower_duckdb_limit_and_the_limit_is_restored` | 구현 |
 | DV-628 | 범위 key의 SHA-256은 그 날짜들의 어느 시각에도 성립할 수 없는 긴 행(앞서 끝났거나 뒤에 시작하는)으로는 바뀌지 않고, 성립할 수 있는 긴 행(서울·뉴욕 저녁 시각 포함)으로는 바뀐다 | `tests/storage/test_maintain_promotion.py::test_a_scoped_key_covers_the_long_rows_that_can_hold_within_its_dates_and_no_other` | 구현 |
 | DV-629 | `aas-maintain-key-scope-v1`로 기록된 대기 원천은 오류 없이 한 번 다시 계획되어 새 게시 없이 v2로 기록되고, 그다음 실행에서는 계획되지 않는다 | `tests/storage/test_us_symbols.py::test_a_record_of_the_first_scope_format_is_planned_once_more_then_settles` | 구현 |
+| DV-630 | FRED vintage 창의 확인되지 않은 500과 502는 `transient`, 점검 페이지는 `failed`, 최신 vintage로 확인한 500 창은 `empty`로 센다 | `tests/storage/test_us_collection.py::test_a_500_with_a_vintage_after_the_known_day_stays_failed` | 구현 |
+| DV-631 | FRED가 "does not exist"로 답한 시리즈(`NO_DATA`)는 `empty`로 센다 | `tests/storage/test_us_collection.py::test_a_series_fred_says_does_not_exist_is_an_empty_answer` | 구현 |
+| DV-632 | SEC 일별 index의 5xx 답은 `FAILED`로 남고 `transient`로 센다 | `tests/storage/test_us_collection.py::test_a_5xx_index_answer_is_transient` | 구현 |
+| DV-633 | OpenDART 재무제표 답의 HTTP 5xx는 `transient`, `013`은 `empty`, 그 밖의 `FAILED`는 `failed`로 센다 | `tests/storage/test_kr_collection.py::test_a_5xx_statement_answer_is_transient_and_013_is_empty` | 구현 |
+| DV-634 | Qveris의 정산된 무과금 빈 답 ask는 `empty`로 센다 | `tests/data/test_qveris_empty_answer.py::test_an_empty_answer_is_counted_empty_and_leaves_the_request_open` | 구현 |
+| DV-635 | Qveris에서 execution ID 없이 5xx를 받은 미정산 page가 있는 ask는 `transient`로 센다 | `tests/data/test_qveris_transient.py::test_a_5xx_page_without_usage_is_a_transient_candidate` | 구현 |
+| DV-636 | 유지보수 보고의 `outcome_classes`는 sec·fred·qveris마다 같은 키 `failed`·`empty`·`transient`로 그 단계의 수를 싣는다 | `tests/application/test_maintain.py::test_the_report_counts_failed_empty_and_transient_per_us_provider` | 구현 |
+| DV-637 | 유지보수 보고의 `outcome_classes`는 dart에도 같은 키로 그 단계의 수를 싣는다 | `tests/application/test_maintain.py::test_the_report_counts_failed_empty_and_transient_for_dart` | 구현 |

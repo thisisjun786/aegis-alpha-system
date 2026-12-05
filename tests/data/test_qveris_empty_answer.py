@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from aegis_alpha.application.maintain_qveris import raw_asks
+from aegis_alpha.application.maintain_qveris import outcome_class, raw_asks
 from aegis_alpha.data.qveris_batch import collect_cohort
 from aegis_alpha.data.qveris_contracts import QverisJob
 from aegis_alpha.data.qveris_parallel_batch import collect_parallel_cohorts
@@ -51,6 +51,7 @@ def test_an_empty_answer_is_counted_empty_and_leaves_the_request_open(
     assert not (tmp_path / "jobs" / job.fingerprint / "complete.json").exists()
     # Not a completion: the planner sees a settled ask without one and asks the request again.
     assert [ask.state for asks in raw_asks(tmp_path).values() for ask in asks] == ["failed"]
+    assert [outcome_class(ask) for asks in raw_asks(tmp_path).values() for ask in asks] == ["empty"]
     # Resuming the same job re-reads its settled page and makes no second paid call.
     again = collect_cohort((job,), tmp_path, client)
     assert (again["empty"], again["failed"], client.execute_count) == (1, 0, 1)
@@ -61,6 +62,9 @@ def test_an_empty_answer_for_prices_stays_a_failure(tmp_path: Path) -> None:
     result = collect_cohort((job,), tmp_path, _empty_client(tmp_path))
     assert (result["failed"], result["empty"], result["status"]) == (1, 0, "PARTIAL")
     assert result["empty_answers"] == []
+    assert [outcome_class(ask) for asks in raw_asks(tmp_path).values() for ask in asks] == [
+        "failed"
+    ]
 
 
 def test_parallel_groups_count_empty_answers_apart_from_failures(tmp_path: Path) -> None:
