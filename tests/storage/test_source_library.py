@@ -7,6 +7,7 @@ import base64
 import hashlib
 import sqlite3
 import sys
+from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -615,22 +616,18 @@ def test_sqlite_source_verifies_without_pyarrow(
     assert report == {"sources": 1, "tables": 2, "rows": 4}
 
 
-def test_digest_only_verification_charges_the_store_catalog(
-    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_digest_only_verification_charges_the_store_catalog(tmp_path: Path, home: Path) -> None:
     """The table names a default verification holds are charged before they are read."""
     source = tmp_path / "catalog.sqlite3"
     digest = _blob_source(source, [b"x"])
     with open_workspace(home, writable=True, strategy_write=True) as workspace:
         source_library.import_sqlite(workspace, source, "catalog", digest)
-    budget = _budget(16 * 1024 * 1024)
-    # Leave one byte after the marker metadata: no store's table list fits in it.
-    monkeypatch.setattr(
-        source_library, "_admit_source_metadata", lambda _ws, allowance: allowance - 1
-    )
+    # 64 KiB holds the one marker and its row batch but not the stores' table names.
+    whole = _budget(64 * 1024 * 1024)
+    budget = replace(whole, reserved_bytes=whole.available_bytes - 64 * 1024)
     with open_workspace(home) as workspace:
         with pytest.raises(ComputeResourceError, match="source store catalog"):
             source_library.verify_sources(workspace, budget=budget)
         # A deep verification holds no table list, so only its row batches are charged.
-        with pytest.raises(ComputeResourceError, match="source table batch"):
-            source_library.verify_sources(workspace, budget=budget, deep=True)
+        report = source_library.verify_sources(workspace, budget=budget, deep=True)
+    assert report == {"sources": 1, "tables": 1, "rows": 1}
