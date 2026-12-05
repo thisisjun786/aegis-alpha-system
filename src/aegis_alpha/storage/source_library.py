@@ -14,7 +14,7 @@ from contextlib import ExitStack, closing
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from aegis_alpha.compute_resources import ComputeBudget, ComputeResourceError
 from aegis_alpha.data.descriptor_tree import DescriptorTree
@@ -623,31 +623,51 @@ def source_metadata(workspace: Workspace, source_id: str) -> object:
     raise ValueError(f"source {source_id} manifest does not match its request hash")
 
 
+_MARKER_FIELDS = (
+    "source_id",
+    "operation_id",
+    "request_hash",
+    "source_sha256",
+    "store_kind",
+    "manifest_json",
+)
+_OPERATION_FIELDS = (
+    "operation_id",
+    "kind",
+    "request_hash",
+    "target_id",
+    "expected_parent",
+    "payload_hash",
+    "phase",
+    "failure_reason",
+)
+
+
+def _octets(kind: str, fields: tuple[str, ...]) -> str:
+    """SQL for the byte width of ``fields`` together, in the store ``kind`` names.
+
+    Every byte counts, NULs and UTF-8 included, and a NULL field counts as empty;
+    SQLite's nullable source_id primary key must not hide a whole row's size.
+    """
+    return "+".join(
+        "coalesce(octet_length(encode(" + field + ")),0)"
+        if kind == "market"
+        else "coalesce(length(CAST(" + field + " AS BLOB)),0)"
+        for field in fields
+    )
+
+
 def _admit_source_metadata(workspace: Workspace, max_materialization_bytes: int) -> int:
     # list_sources fetches all markers before visibility filtering; _marker also
-    # fetches store_kind. Charge every field, including NULs and UTF-8 bytes;
-    # SQLite's nullable source_id primary key must not hide a whole row's size.
+    # fetches store_kind, so every field is charged.
     connections = schema.connections(workspace)
     estimated = 0
     for kind, conn in connections.items():
-        size = "+".join(
-            "coalesce(octet_length(encode(" + field + ")),0)"
-            if kind == "market"
-            else "coalesce(length(CAST(" + field + " AS BLOB)),0)"
-            for field in (
-                "source_id",
-                "operation_id",
-                "request_hash",
-                "source_sha256",
-                "store_kind",
-                "manifest_json",
-            )
-        )
         aggregate = cast(
             "tuple[int]",
             conn.execute(
                 "SELECT count(*)*2048+coalesce(sum(32*("
-                + size
+                + _octets(kind, _MARKER_FIELDS)
                 + ")),0) FROM source_library_commits"
             ).fetchone(),
         )
@@ -657,35 +677,84 @@ def _admit_source_metadata(workspace: Workspace, max_materialization_bytes: int)
     # Only now may operation IDs enter Python. get_operation materializes all
     # eight text fields even when list_sources subsequently ignores the source.
     # Scope this to referenced intents, not every operation in the installation.
-    operation_size = "+".join(
-        "coalesce(length(CAST(" + field + " AS BLOB)),0)"
-        for field in (
-            "operation_id",
-            "kind",
-            "request_hash",
-            "target_id",
-            "expected_parent",
-            "payload_hash",
-            "phase",
-            "failure_reason",
-        )
-    )
     for conn in connections.values():
         for (operation_id,) in conn.execute(
             "SELECT operation_id FROM source_library_commits"
         ).fetchall():
-            aggregate = workspace.state.execute(
-                "SELECT 2048+32*(" + operation_size + ") FROM storage_operations "
-                "WHERE operation_id=?",
-                (operation_id,),
-            ).fetchone()
-            if aggregate is not None:
-                estimated += aggregate[0]
-                if estimated > max_materialization_bytes:
-                    raise ComputeResourceError(
-                        "source operation metadata exceeds materialization budget"
-                    )
+            estimated += _operation_charge(workspace, operation_id)
+            if estimated > max_materialization_bytes:
+                raise ComputeResourceError(
+                    "source operation metadata exceeds materialization budget"
+                )
     return estimated
+
+
+def _operation_charge(workspace: Workspace, operation_id: object) -> int:
+    """What ``get_operation`` materializes for one intent; nothing when it is absent."""
+    row = workspace.state.execute(
+        "SELECT 2048+32*("
+        + _octets("state", _OPERATION_FIELDS)
+        + ") FROM storage_operations WHERE operation_id=?",
+        (operation_id,),
+    ).fetchone()
+    return 0 if row is None else cast("int", row[0])
+
+
+def _admit_markers(
+    connections: dict[str, sqlite3.Connection | duckdb.DuckDBPyConnection], allowance: int
+) -> tuple[int, dict[str, list[tuple[int, int]]]]:
+    """Charge what a verification holds of every marker, before any marker is read.
+
+    Verification keeps each marker's source ID and reads the marker itself, manifest
+    included, one at a time. So the IDs are charged together and every marker must fit
+    alone in what they leave. Returns the charge for the IDs and, per store, each
+    marker's rowid with its own charge.
+    """
+    held = 0
+    markers: dict[str, list[tuple[int, int]]] = {}
+    for kind, conn in connections.items():
+        held += cast(
+            "tuple[int]",
+            conn.execute(
+                "SELECT count(*)*2048+coalesce(sum(32*("
+                + _octets(kind, ("source_id",))
+                + ")),0) FROM source_library_commits"
+            ).fetchone(),
+        )[0]
+        if held > allowance:
+            raise ComputeResourceError("source metadata exceeds materialization budget")
+        markers[kind] = [
+            (int(row[0]), int(row[1]))
+            for row in conn.execute(
+                "SELECT rowid,2048+32*("
+                + _octets(kind, _MARKER_FIELDS)
+                + ") FROM source_library_commits ORDER BY rowid"
+            ).fetchall()
+        ]
+    if any(charge > allowance - held for rows in markers.values() for _, charge in rows):
+        raise ComputeResourceError("source metadata exceeds materialization budget")
+    return held, markers
+
+
+def _read_marker(
+    workspace: Workspace,
+    conn: sqlite3.Connection | duckdb.DuckDBPyConnection,
+    rowid: int,
+    allowance: int,
+) -> tuple[tuple[Any, ...], int]:
+    """One admitted marker, and what its intent leaves of ``allowance`` for its tables."""
+    row = cast(
+        "tuple[Any, ...]",
+        conn.execute(
+            "SELECT source_id,operation_id,request_hash,source_sha256,manifest_json "
+            "FROM source_library_commits WHERE rowid=?",
+            [rowid],
+        ).fetchone(),
+    )
+    left = allowance - _operation_charge(workspace, row[1])
+    if left <= 0:
+        raise ComputeResourceError("source operation metadata exceeds materialization budget")
+    return row, left
 
 
 def admit_source_table(
@@ -757,26 +826,26 @@ def verify_sources(  # noqa: C901 -- live and retired commits under one admissio
         return None
     budget = budget or ComputeBudget(Fraction(1), 512 * 1024 * 1024)
     allowance = budget.available_bytes
-    # Metadata stays live while every table is verified, so table admission gets
-    # only what is left. This replaces the earlier unadmitted marker fetch.
-    remaining = allowance - _admit_source_metadata(workspace, allowance)
+    connections = schema.connections(workspace)
+    # The source IDs stay live while every table is verified, so each marker and
+    # its tables are admitted against what the IDs leave.
+    held, markers = _admit_markers(connections, allowance)
+    remaining = allowance - held
     if remaining <= 0:
         raise ComputeResourceError("source metadata leaves no verification budget")
-    connections = schema.connections(workspace)
     # The default holds each store's table names in place of per-table lookups.
     remaining -= 0 if deep else _admit_table_names(connections, remaining)
     total = tables = sources = 0
     committed: list[str] = []
-    # Every marker's source ID, already charged with the metadata above.
+    # Every marker's source ID, already charged above.
     marked: set[str] = set()
     retired = retired_sources(workspace)
     retired_seen: dict[str, int] = {}
-    for conn in connections.values():
+    for kind, conn in connections.items():
         present = None if deep else _table_names(conn)
-        for row in conn.execute(
-            "SELECT source_id,operation_id,request_hash,source_sha256,manifest_json "
-            "FROM source_library_commits"
-        ).fetchall():
+        for rowid, charge in markers[kind]:
+            # One marker is live at a time, with its intent and the tables it names.
+            row, left = _read_marker(workspace, conn, rowid, remaining - charge)
             operation = get_operation(workspace.state, row[1])
             if not operation or (
                 operation["kind"],
@@ -799,7 +868,7 @@ def verify_sources(  # noqa: C901 -- live and retired commits under one admissio
                 committed.append(str(row[0]))
                 retired_seen[str(row[0])] = cast("int", record["rows"])
                 continue
-            _verify_stored(workspace, manifest, remaining, present)
+            _verify_stored(workspace, manifest, left, present)
             if operation["phase"] == "COMPLETED":
                 committed.append(str(row[0]))
                 sources += 1
