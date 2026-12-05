@@ -706,9 +706,10 @@ def _admit_markers(
     """Charge what a verification holds of every marker, before any marker is read.
 
     Verification keeps each marker's source ID and reads the marker itself, manifest
-    included, one at a time. So the IDs are charged together and every marker must fit
-    alone in what they leave. Returns the charge for the IDs and, per store, each
-    marker's rowid with its own charge.
+    included, one at a time. So the IDs are charged together and the rest of every
+    marker must fit alone in what they leave, which never charges more than all markers
+    together. Returns the charge for the IDs and, per store, each marker's rowid with
+    the charge for the rest of it.
     """
     held = 0
     markers: dict[str, list[tuple[int, int]]] = {}
@@ -726,8 +727,8 @@ def _admit_markers(
         markers[kind] = [
             (int(row[0]), int(row[1]))
             for row in conn.execute(
-                "SELECT rowid,2048+32*("
-                + _octets(kind, _MARKER_FIELDS)
+                "SELECT rowid,32*("
+                + _octets(kind, _MARKER_FIELDS[1:])
                 + ") FROM source_library_commits ORDER BY rowid"
             ).fetchall()
         ]
