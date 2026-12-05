@@ -732,7 +732,7 @@ def _admit_markers(
                 + ") FROM source_library_commits ORDER BY rowid"
             ).fetchall()
         ]
-    if any(charge > allowance - held for rows in markers.values() for _, charge in rows):
+    if any(charge >= allowance - held for rows in markers.values() for _, charge in rows):
         raise ComputeResourceError("source metadata exceeds materialization budget")
     return held, markers
 
@@ -828,14 +828,12 @@ def verify_sources(  # noqa: C901 -- live and retired commits under one admissio
     budget = budget or ComputeBudget(Fraction(1), 512 * 1024 * 1024)
     allowance = budget.available_bytes
     connections = schema.connections(workspace)
-    # The source IDs stay live while every table is verified, so each marker and
-    # its tables are admitted against what the IDs leave.
-    held, markers = _admit_markers(connections, allowance)
-    remaining = allowance - held
-    if remaining <= 0:
-        raise ComputeResourceError("source metadata leaves no verification budget")
     # The default holds each store's table names in place of per-table lookups.
-    remaining -= 0 if deep else _admit_table_names(connections, remaining)
+    remaining = allowance - (0 if deep else _admit_table_names(connections, allowance))
+    # The names and the source IDs stay live while every table is verified, so each
+    # marker and its tables are admitted against what both leave.
+    held, markers = _admit_markers(connections, remaining)
+    remaining -= held
     total = tables = sources = 0
     committed: list[str] = []
     # Every marker's source ID, already charged above.
