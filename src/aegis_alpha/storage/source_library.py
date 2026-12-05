@@ -737,27 +737,6 @@ def _admit_markers(
     return held, markers
 
 
-def _read_marker(
-    workspace: Workspace,
-    conn: sqlite3.Connection | duckdb.DuckDBPyConnection,
-    rowid: int,
-    allowance: int,
-) -> tuple[tuple[Any, ...], int]:
-    """One admitted marker, and what its intent leaves of ``allowance`` for its tables."""
-    row = cast(
-        "tuple[Any, ...]",
-        conn.execute(
-            "SELECT source_id,operation_id,request_hash,source_sha256,manifest_json "
-            "FROM source_library_commits WHERE rowid=?",
-            [rowid],
-        ).fetchone(),
-    )
-    left = allowance - _operation_charge(workspace, row[1])
-    if left <= 0:
-        raise ComputeResourceError("source operation metadata exceeds materialization budget")
-    return row, left
-
-
 def admit_source_table(
     workspace: Workspace, source_id: str, table_name: str, *, max_materialization_bytes: int
 ) -> int:
@@ -814,6 +793,62 @@ def read_table(
     return dict(inspect_source(workspace, source_id, table_name, limit=limit))
 
 
+def _verify_marker(  # noqa: PLR0913 -- one marker's store, allowance and lookups
+    workspace: Workspace,
+    conn: sqlite3.Connection | duckdb.DuckDBPyConnection,
+    rowid: int,
+    allowance: int,
+    *,
+    retired: dict[str, dict[str, object]],
+    present: set[str] | None,
+) -> tuple[str, int | None, tuple[int, int] | None]:
+    """Verify one admitted marker with its intent and the tables it names.
+
+    Returns the source ID, the retired row count when the source is retired, and the
+    table and row counts when it is a completed live source. The marker, its manifest
+    and its intent are released on return, so one marker is live at a time.
+    """
+    row = cast(
+        "tuple[Any, ...]",
+        conn.execute(
+            "SELECT source_id,operation_id,request_hash,source_sha256,manifest_json "
+            "FROM source_library_commits WHERE rowid=?",
+            [rowid],
+        ).fetchone(),
+    )
+    left = allowance - _operation_charge(workspace, row[1])
+    if left <= 0:
+        raise ComputeResourceError("source operation metadata exceeds materialization budget")
+    operation = get_operation(workspace.state, row[1])
+    if not operation or (
+        operation["kind"],
+        operation["request_hash"],
+        operation["target_id"],
+        operation["payload_hash"],
+    ) != ("source_import", row[2], row[0], row[3]):
+        raise ValueError("source marker/intent mismatch")
+    source_id = str(row[0])
+    manifest = json.loads(row[4])
+    if (record := retired.get(source_id)) is not None:
+        _verify_retired(
+            workspace,
+            conn,
+            manifest_json=str(row[4]),
+            manifest=manifest,
+            record=record,
+            operation=operation,
+        )
+        return source_id, cast("int", record["rows"]), None
+    _verify_stored(workspace, manifest, left, present)
+    if operation["phase"] != "COMPLETED":
+        return source_id, None, None
+    return (
+        source_id,
+        None,
+        (len(manifest["tables"]), sum(t["rows"] for t in manifest["tables"])),
+    )
+
+
 def verify_sources(  # noqa: C901 -- live and retired commits under one admission
     workspace: Workspace, *, budget: ComputeBudget | None = None, deep: bool = False
 ) -> dict[str, object] | None:
@@ -843,36 +878,18 @@ def verify_sources(  # noqa: C901 -- live and retired commits under one admissio
     for kind, conn in connections.items():
         present = None if deep else _table_names(conn)
         for rowid, charge in markers[kind]:
-            # One marker is live at a time, with its intent and the tables it names.
-            row, left = _read_marker(workspace, conn, rowid, remaining - charge)
-            operation = get_operation(workspace.state, row[1])
-            if not operation or (
-                operation["kind"],
-                operation["request_hash"],
-                operation["target_id"],
-                operation["payload_hash"],
-            ) != ("source_import", row[2], row[0], row[3]):
-                raise ValueError("source marker/intent mismatch")
-            marked.add(str(row[0]))
-            manifest = json.loads(row[4])
-            if (record := retired.get(str(row[0]))) is not None:
-                _verify_retired(
-                    workspace,
-                    conn,
-                    manifest_json=str(row[4]),
-                    manifest=manifest,
-                    record=record,
-                    operation=operation,
-                )
-                committed.append(str(row[0]))
-                retired_seen[str(row[0])] = cast("int", record["rows"])
-                continue
-            _verify_stored(workspace, manifest, left, present)
-            if operation["phase"] == "COMPLETED":
-                committed.append(str(row[0]))
+            source_id, retired_rows, counted = _verify_marker(
+                workspace, conn, rowid, remaining - charge, retired=retired, present=present
+            )
+            marked.add(source_id)
+            if retired_rows is not None:
+                committed.append(source_id)
+                retired_seen[source_id] = retired_rows
+            elif counted is not None:
+                committed.append(source_id)
                 sources += 1
-                tables += len(manifest["tables"])
-                total += sum(t["rows"] for t in manifest["tables"])
+                tables += counted[0]
+                total += counted[1]
     for row in workspace.state.execute(
         "SELECT target_id FROM storage_operations WHERE kind='source_import' AND phase='COMPLETED'"
     ):
