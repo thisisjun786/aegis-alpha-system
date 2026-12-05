@@ -1544,6 +1544,14 @@ US 종목 목록의 하루 단위 claim 증분, dataset chain 승격, head·wate
 group은 [Qveris 원문 수집](#명시한-job의-수집과-적재)의 `quarantine`으로 사유와 함께 격리한다. 격리된 요청은
 다음 날 새 job으로 다시 묻는다.
 
+보고의 `outcome_classes`는 이번 실행에서 돌린 수집기(`dart`, `sec`, `fred`, `qveris`)마다 완료되지 않은 답을
+같은 키 `failed`·`empty`·`transient`로 센다(각 공급자 단계에도 같은 값이 있다). `empty`는 공급자가 없다고 답한 것
+(FRED의 "does not exist"와 최신 vintage로 확인한 빈 창, SEC 404, OpenDART `013`, Qveris의 정산된 무과금 빈 답),
+`transient`는 빈 답으로 읽히지 않은 HTTP 5xx(Qveris는 execution ID 없이 5xx를 받은 미정산 page), `failed`는 그 밖의
+완료되지 않은 답(거부, 읽을 수 없는 본문, Qveris의 정산된 실패)이다. 공급자 고유 사유는 영수증의 사유로 남고, 답을
+받지 못한 호출은 `uncertain`으로 따로 센다. 이 분류는 재시도·대기·과금 규칙을 바꾸지 않는다. 필드가 추가된 것이라
+스키마 이름은 `aas-maintain-report-v1` 그대로다.
+
 `plan`은 읽기 전용으로 같은 단계를 계획한다. 자격 증명을 읽지 않고 공급자를 부르지 않는다. 공급자별 계획(KR은
 `aas collect dart plan`, US는 `sec plan`·`fred plan`과 같은 보고, Qveris는 요청 창·이유별 수·보류·대기·job 목록),
 identity 증분 계획, dataset마다 새 원천과 단계를 낸다. `--promotions`는 그 단계의 승격을 현재 head에 대해
