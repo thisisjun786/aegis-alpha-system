@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, cast
 
+from aegis_alpha.data import collection_outcome
 from aegis_alpha.data.descriptor_tree import DescriptorTree
 from aegis_alpha.data.opendart import Clock, TransportError, canonical, instant
 from aegis_alpha.data.provider_request import Request, Response
@@ -448,6 +449,7 @@ class Caller:
     uncertain: int = 0
     stopped: str | None = None
     outcomes: Counter[str] = field(default_factory=Counter)
+    classes: list[collection_outcome.OutcomeClass | None] = field(default_factory=list)
     asked: Counter[str] = field(default_factory=Counter)
     _failures: int = 0
     _last_call: float | None = None
@@ -504,6 +506,7 @@ class Caller:
             at_us=self._now_us(),
         )
         self.outcomes[outcome] += 1
+        self.classes.append(collection_outcome.answer_class(outcome, response.status))
         if self.stops(request, response):
             self.stopped = f"provider_refused:{response.status}"
         return Retained(self.provider, receipt, response.body), outcome, response

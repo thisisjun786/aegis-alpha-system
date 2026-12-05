@@ -19,6 +19,8 @@ run) is refused with ``installation_busy``. The stages, in order:
 8. ``report``: dataset heads with their watermarks and data freshness (how far each
    dataset's data reaches, how far it should, the lag and ``stale``/``frozen``), kept in
    ``raw/`` and as ``<runtime>/maintain-report.json``. Freshness never changes the exit code.
+   ``outcome_classes`` holds each collector's failed, empty and transient counts with the
+   same keys (``data.collection_outcome``); a provider that did not run is absent.
 
 A failing stage (a database error included) is recorded and the later stages still run
 on what is committed; a provider refusal or failure never stops the other providers. When
@@ -60,6 +62,7 @@ if TYPE_CHECKING:
 REPORT_SCHEMA: Final = "aas-maintain-report-v1"
 REPORT_NAME: Final = "maintain-report.json"
 COLLECTORS: Final = ("kind", "dart", "sec", "fred", "qveris")
+CLASSIFIED: Final = ("dart", "sec", "fred", "qveris")  # report ``outcome_classes``
 _PREVIOUS_REPORT_BYTES: Final = 64 * 1024 * 1024
 _LOCAL_ERRORS: Final = (ValueError, TypeError, OSError, RuntimeError, KeyError)
 
@@ -414,7 +417,30 @@ def _heads(run: _Run, workspace: Workspace) -> dict[str, object]:
         and name not in run.uncertain
     )
     promotion_streaks(heads, previous, collected)
-    return {"datasets": heads, "previous_report": state}
+    for head in heads:
+        prior = previous.get(str(head["dataset_id"]))
+        sequence = prior.get("sequence") if prior is not None else None
+        generation = prior.get("generation_id") if prior is not None else None
+        head["previous_sequence"] = sequence if isinstance(sequence, int) else None
+        head["previous_generation_id"] = generation if isinstance(generation, str) else None
+    current = {str(head["dataset_id"]): head.get("generation_id") for head in heads}
+    checked = {
+        dataset_id: generation
+        for dataset_id, item in previous.items()
+        if isinstance(generation := item.get("generation_id"), str)
+    }
+    missing = sorted(
+        dataset_id
+        for dataset_id, generation in checked.items()
+        if not isinstance(head := current.get(dataset_id), str)
+        or not maintain_promotion.generation_in_chain(workspace, head, generation)
+    )
+    return {
+        "datasets": heads,
+        "previous_report": state,
+        "previous_generations_in_chain": (not missing) if checked else None,
+        "previous_generations_missing": missing,
+    }
 
 
 _START_BLOCKS: Final = ("no_calendar", "identity_unavailable", "no_reference")
@@ -469,6 +495,15 @@ def _promote(  # noqa: PLR0913 -- the stage's explicit inputs
         start=frozenset(config.start),
     )
     return {**promoted, "start": _start_outcomes(config.start, promoted)}
+
+
+def _outcome_classes(stages: dict[str, object]) -> dict[str, object]:
+    """Failed, empty and transient counts (``collection_outcome``) of each collector that ran."""
+    return {
+        name: cast("dict[str, object]", stages[name])["outcome_classes"]
+        for name in CLASSIFIED
+        if name in stages and "outcome_classes" in cast("dict[str, object]", stages[name])
+    }
 
 
 def _write_report(workspace: Workspace, report: dict[str, object]) -> str:
@@ -536,6 +571,7 @@ def run_maintenance(  # noqa: PLR0913 -- the run's explicit inputs
         "status": "succeeded" if code == 0 else "stopped" if code == 2 else "partial",  # noqa: PLR2004 -- exit code
         "failed_stages": run.failed,
         "stopped_providers": [*run.stopped, *run.uncertain],
+        "outcome_classes": _outcome_classes(run.stages),
         "stages": run.stages,
         "stage_resources": run.resources,
         "exit_code": code,

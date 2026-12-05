@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Final, cast
 
+from aegis_alpha.data import collection_outcome
 from aegis_alpha.data import sec_collect as sec
 from aegis_alpha.data.provider_request import COMPLETED, FAILED, NO_DATA, Request, Response
 from aegis_alpha.storage import collection_ledger as ledger
@@ -436,6 +437,7 @@ def collect_sec(  # noqa: PLR0913 -- every bound of one run is explicit
         "provider_calls": caller.calls,
         "asked": dict(sorted(caller.asked.items())),
         "outcomes": dict(sorted(caller.outcomes.items())),
+        "outcome_classes": collection_outcome.counts(caller.classes),
         "uncertain": caller.uncertain,
         "stopped": caller.stopped,
         "covered_through": _covered_through(run.knowledge, today, policy, since),

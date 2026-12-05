@@ -87,7 +87,7 @@ from __future__ import annotations
 # ruff: noqa: PLC0415 -- provider clients and storage modules load with the stage that uses them.
 import hashlib
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -100,6 +100,7 @@ from aegis_alpha.application.qveris_daily import (
     declaration_for,
     settled_empty,
 )
+from aegis_alpha.data.collection_outcome import OutcomeClass, counts
 from aegis_alpha.data.descriptor_tree import DescriptorTree, DescriptorTreeError
 from aegis_alpha.data.qveris_contracts import (
     EOD_HISTORY_JSON_TOOL,
@@ -1010,6 +1011,25 @@ def _tolerated(asks: Mapping[Request, list[RawAsk]]) -> frozenset[str]:
     )
 
 
+def outcome_class(ask: RawAsk) -> OutcomeClass | None:
+    """An ask's ``collection_outcome`` class: a settled failure is ``empty`` or ``failed``,
+    an unsettled ask with a 5xx page is ``transient``; any other ask is not classed."""
+    if ask.state == "failed":
+        return "empty" if ask.empty else "failed"
+    return "transient" if ask.state == "unsettled" and ask.transient else None
+
+
+def _outcome_classes(raw_root: Path, jobs: Iterable[QverisJob]) -> dict[str, int]:
+    """The classes of this run's asks (resumed and planned jobs) as the raw root holds them."""
+    asked = {job.fingerprint for job in jobs}
+    return counts(
+        outcome_class(ask)
+        for asks in raw_asks(raw_root).values()
+        for ask in asks
+        if ask.fingerprint in asked
+    )
+
+
 def _status(cohort: Mapping[str, object]) -> str:
     from aegis_alpha.data.qveris_batch import BUDGET_STOPS
 
@@ -1075,7 +1095,9 @@ def collect(  # noqa: PLR0913 -- the run's explicit inputs
     unsettled = bool(plan.held) or (resumed is not None and _status(resumed) == "stopped")
     if not plan.planned or caps.max_calls == 0:
         status = "budget_exhausted" if plan.planned else "succeeded"
-        return {**report, "status": "stopped" if unsettled else status, **session.calls()}
+        return {**report, "status": "stopped" if unsettled else status,
+                "outcome_classes": _outcome_classes(raw_root, resumable),
+                **session.calls()}  # fmt: skip
     session.reserve(plan.planned, policy.sha256)
     budget = qveris.InvocationBudget(caps.max_calls, credit_value(caps.max_credits))
     # An interrupted process (KeyboardInterrupt, SystemExit) settles nothing here: its
@@ -1097,6 +1119,9 @@ def collect(  # noqa: PLR0913 -- the run's explicit inputs
         **report,
         "status": "stopped" if unsettled else _status(cohort),
         "cohort": {key: cohort[key] for key in sorted(cohort) if key != "billing_authority"},
+        "outcome_classes": _outcome_classes(
+            raw_root, [*resumable, *(item.job for item in plan.planned)]
+        ),
         "settled_after": after,
         **session.calls(),
         "max_calls": caps.max_calls,

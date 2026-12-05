@@ -127,6 +127,16 @@ def _pins(ws: Workspace, sources: list[dict[str, object]]) -> list[dict[str, str
     return pins
 
 
+def test_a_5xx_statement_answer_is_transient_and_013_is_empty(ws: Workspace) -> None:
+    provider, clock = _provider(), _clock()
+    provider.answers[(B, "2026", "11013", "CFS")] = (503, b"Service Unavailable")
+    provider.answers[(A, "2025", "11011", "CFS")] = (200, status("100"))  # a bad field
+    result = _run(ws, provider, clock)
+    assert result["stopped"] is None
+    assert result["outcomes"] == {"COMPLETED": 4, "FAILED": 2, "NO_DATA": 8}
+    assert result["outcome_classes"] == {"failed": 1, "empty": 8, "transient": 1}
+
+
 def test_a_run_asks_by_phase_and_commits_receipts_the_dart_mappers_read(ws: Workspace) -> None:
     provider, clock = _provider(), _clock()
     result = _run(ws, provider, clock, batch_size=3)
@@ -152,6 +162,8 @@ def test_a_run_asks_by_phase_and_commits_receipts_the_dart_mappers_read(ws: Work
     ]  # fmt: skip
     assert result["provider_calls"] == 14
     assert result["outcomes"] == {"COMPLETED": 4, "NO_DATA": 10}
+    # Every 013 statement answer is empty.
+    assert result["outcome_classes"] == {"failed": 0, "empty": 10, "transient": 0}
     assert result["asked"] == {"corp_codes_refresh": 1, "list_page": 3, "never_asked": 10}
     assert result["stopped"] is None
     sources = cast("list[dict[str, object]]", result["sources"])
