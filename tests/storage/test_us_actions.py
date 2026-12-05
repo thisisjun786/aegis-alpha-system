@@ -34,7 +34,7 @@ from aegis_alpha.storage.read_heads import HeadBinding, HeadPin, HeadQuery
 from aegis_alpha.storage.state import atomic
 from aegis_alpha.storage.workspace import Workspace, initialize, open_workspace
 from tests.storage.promotion_support import publish_calendar
-from tests.storage.us_identity_support import commit
+from tests.storage.us_identity_support import commit, link_instant
 
 NEW_YORK = "America/New_York"
 HOUR = 3_600 * 10**6
@@ -633,6 +633,96 @@ def test_norgate_actions_promote_and_adjust_canonical_prices(ws: Workspace) -> N
     # dividend at the last close before the ex-date: 125 * (500 - 1) / 500.
     assert closes(late, "split_adjusted") == [Decimal(125)]
     assert closes(late, "total_return") == [Decimal("124.75")]
+
+
+def test_norgate_dividend_ex_date_from_another_part_records_both_sources(ws: Workspace) -> None:
+    days = [date(2020, 8, 27), date(2020, 8, 28), date(2020, 8, 31)]
+    # Asset 7's dividend on days[0] sits in the first part and its ex-date session in the
+    # second; asset 8's dividend on days[0] sits in the second part and its ex-date session
+    # in the first. The second part is linked later.
+    first = commit(
+        ws,
+        "norgate-adjusted-part",
+        "observations",
+        _arrow(
+            [
+                _part(7, days[0], 10.0, 10.0, dividend=0.25),
+                _part(8, days[1], 20.0, 20.0, dividend=0.5),
+                _part(8, days[2], 20.0, 20.0),
+            ],
+            PART_SCHEMA,
+        ),
+    )
+    second = commit(
+        ws,
+        "norgate-adjusted-part",
+        "observations",
+        _arrow(
+            [
+                _part(7, days[1], 10.0, 10.0, dividend=0.125),
+                _part(7, days[2], 10.0, 10.0),
+                _part(8, days[0], 20.0, 20.0, dividend=0.375),
+                # A row of another asset, so the two parts' synthetic bytes differ.
+                _part(9, days[0], 30.0, 30.0),
+            ],
+            PART_SCHEMA,
+        ),
+    )
+    early, late = link_instant(ws, first), link_instant(ws, second)
+    assert early < late
+    identity = _register(ws, first, [7, 8])
+    opens = {day: _edt_start(day) + 9 * HOUR + 30 * 60 * 10**6 for day in days}
+    calendar = publish_calendar(
+        ws,
+        {day: (opened, opened + 6 * HOUR + 30 * 60 * 10**6) for day, opened in opens.items()},
+        dataset="sessions.xnys",
+        calendar_id="XNYS",
+    )
+    applied = promote(
+        ws,
+        *_spec(
+            [_pin(ws, first, "observations"), _pin(ws, second, "observations")],
+            identity,
+            calendar,
+            mapper_name="norgate.dividends@1",
+            decimals={"amount": "float_shortest@1"},
+        ),
+        apply=True,
+    )
+    assert applied["rows"] == {"ok": 4}
+    stored = {
+        (row[0], row[1]): row[2:]
+        for row in ws.market.execute(
+            "SELECT instrument_id, action_id, ingested_at_us, source_snapshot_id, "
+            "source_row_hash, revision_id FROM corporate_actions"
+        ).fetchall()
+    }
+    seven, eight = (mint_instrument("norgate_assetid", str(asset)) for asset in (7, 8))
+    flags = dict(
+        ws.market.execute(
+            "SELECT revision_id, detail FROM quality_flags WHERE rule_id = 'norgate.dividends' "
+            "AND rule_version = '1' AND flag = 'evidence_source'"
+        ).fetchall()
+    )
+    # The ex-date session of each cross-part dividend is itself a stored dividend row, so
+    # its source row hash is the one the neighbour's lineage must name.
+    seven_next = stored[(seven, "dividend:2020-08-31")]
+    eight_next = stored[(eight, "dividend:2020-08-31")]
+    # Within one part a dividend has one source: its own link time and no second source.
+    assert seven_next[:2] == (late, "sl:" + second)
+    assert eight_next[:2] == (early, "sl:" + first)
+    assert seven_next[3] not in flags
+    assert eight_next[3] not in flags
+    # Across parts the row keeps its own source and names the neighbour's; it is ingested
+    # only once both are linked, whichever part holds the dividend.
+    seven_cross = stored[(seven, "dividend:2020-08-28")]
+    eight_cross = stored[(eight, "dividend:2020-08-28")]
+    assert seven_cross[:2] == (late, "sl:" + first)
+    assert eight_cross[:2] == (late, "sl:" + second)
+    assert flags == {
+        seven_cross[3]: f"sl:{second} {seven_next[2]}",
+        eight_cross[3]: f"sl:{first} {eight_next[2]}",
+    }
 
 
 def test_norgate_status_and_fmp_actions_promote(ws: Workspace) -> None:
