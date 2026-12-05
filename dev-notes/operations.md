@@ -533,9 +533,11 @@ authority)을 `raw/`에 보존하고 원천 자료실의 내용 원천으로 com
 `unmatched`가 0이고 `reconciled`가 참이며 `uncovered`가 0일 때만 참이고, 그때만 그 manifest의 항목 경로를 지울 수
 있다. 항목 경로가 아닌 디렉터리는 지우지 않는다. `--verify`가 `complete`가 아니거나 `--plan`·실행이
 `reconciled`가 아니면 보고를 출력하고 종료 코드 1로 끝나므로 스크립트는 종료 코드를 삭제 조건으로 쓴다. 원본 bytes는 `raw/`로 복사되므로 원본
-크기만큼의 디스크 공간과, 계획·검증마다 원본 전체를 다시 읽는 I/O 시간이 필요하다. 편입한 원천은 원천
-자료실 metadata로 `aas db verify`의 할당에 청구되므로, 수백 개 commit을 더한 설치본의 verify는 공유 계산 예산
-환경(`AAS_*_LIMIT*`, `AAS_COMPUTE_LOCK_FILE`)을 설정해 실행한다. 설정하지 않은 기본 할당은 그 metadata를 거부할 수 있다.
+크기만큼의 디스크 공간과, 계획·검증마다 원본 전체를 다시 읽는 I/O 시간이 필요하다. `aas db verify`는 원천
+자료실 commit을 하나씩 읽고, 계속 들고 있는 원천 ID 목록과 한 commit의 metadata만 할당에 청구한다. 그래서
+commit 수가 늘어도 한 commit이 할당에 들어가면 거부하지 않는다. 그래도 큰 설치본의 verify는 공유 계산 예산
+환경(`AAS_*_LIMIT*`, `AAS_COMPUTE_LOCK_FILE`)을 설정해 실행한다. 설정하지 않은 기본 할당은 다른 목록(예: publication
+catalog)을 거부할 수 있다.
 
 ### KR 가격 승격
 
