@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Final, cast
 
+from aegis_alpha.data import collection_outcome
 from aegis_alpha.data import kind as kind_lists
 from aegis_alpha.data.descriptor_tree import DescriptorTree
 from aegis_alpha.data.opendart import (
@@ -483,6 +484,7 @@ class Run:
     pending: list[Retained] = field(default_factory=list)
     committed: list[dict[str, object]] = field(default_factory=list)
     outcomes: Counter[str] = field(default_factory=Counter)
+    classes: list[collection_outcome.OutcomeClass | None] = field(default_factory=list)
     asked: Counter[str] = field(default_factory=Counter)
     calls: int = 0
     uncertain: int = 0
@@ -580,6 +582,7 @@ class Run:
             at_us=self._now_us(),
         )
         self.outcomes[outcome] += 1
+        self.classes.append(collection_outcome.answer_class(outcome, response.status))
         observe_row(
             self.knowledge,
             (request.endpoint, outcome, canonical(request.document),
@@ -683,6 +686,7 @@ def collect_dart(  # noqa: PLR0913 -- every bound of one run is explicit
         "provider_calls": run.calls,
         "asked": dict(sorted(run.asked.items())),
         "outcomes": dict(sorted(run.outcomes.items())),
+        "outcome_classes": collection_outcome.counts(run.classes),
         "uncertain": run.uncertain,
         "stopped": run.stopped,
         "pending": summarize(remaining),

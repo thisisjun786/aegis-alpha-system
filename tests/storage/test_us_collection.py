@@ -378,17 +378,33 @@ def test_a_500_with_a_vintage_after_the_known_day_stays_failed(ws: Workspace) ->
     result = _fred_run(ws, fake, clock)
     assert _latest_asks(fake) == ["DGS10", "GDP"]
     assert result["outcomes"] == {"COMPLETED": 3, "FAILED": 1, "NO_DATA": 1}
+    # The 500 that stays FAILED is transient; GDP's confirmed empty window is empty.
+    assert result["outcome_classes"] == {"failed": 0, "empty": 1, "transient": 1}
     assert ("vintage_dates", "DGS10", "FAILED") in _receipt_outcomes(ws)
     assert fred_collection.load_known(ws).knowledge.vintages["DGS10"] == date(2026, 9, 1)
     # A 502 or a maintenance page is a passing fault: FAILED, with no latest-vintage check.
-    for answer in (HttpAnswer(502, (), b"Bad Gateway"),
-                   HttpAnswer(200, (), b"<html>System maintenance</html>")):  # fmt: skip
+    for answer, classes in (
+        (HttpAnswer(502, (), b"Bad Gateway"), {"failed": 0, "empty": 1, "transient": 1}),
+        (HttpAnswer(200, (), b"<html>System maintenance</html>"),
+         {"failed": 1, "empty": 1, "transient": 0}),
+    ):  # fmt: skip
         fake.window_answers["DGS10"] = answer
         before = len(_latest_asks(fake))
         clock.advance(minutes=10)  # the same FRED day, so the CSV is not asked again
         again = _fred_run(ws, fake, clock)
         assert _latest_asks(fake)[before:] == ["GDP"]
         assert again["outcomes"] == {"COMPLETED": 1, "FAILED": 1, "NO_DATA": 1}
+        assert again["outcome_classes"] == classes
+
+
+def test_a_series_fred_says_does_not_exist_is_an_empty_answer(ws: Workspace) -> None:
+    fake = FakeFred(date(2026, 9, 9))
+    _history(fake)
+    del fake.history["GDP"]  # FRED answers 400 "The series does not exist."
+    result = _fred_run(ws, fake, FakeClock(FRED_NOW))
+    assert result["outcomes"]["NO_DATA"] == 1  # ty: ignore[not-subscriptable]
+    assert "FAILED" not in result["outcomes"]  # ty: ignore[unsupported-operator]
+    assert result["outcome_classes"] == {"failed": 0, "empty": 1, "transient": 0}
 
 
 def test_after_a_window_without_a_vintage_the_next_run_asks_from_the_known_day(
@@ -765,6 +781,7 @@ def test_a_run_reads_indexes_then_documents_and_the_sec_mappers_promote_them(
         ("submissions", CIK), ("companyfacts", CIK), ("submissions", OTHER),
     ]  # fmt: skip
     assert result["outcomes"] == {"COMPLETED": 5, "NO_DATA": 1}
+    assert result["outcome_classes"] == {"failed": 0, "empty": 1, "transient": 0}
     # The holiday's 404 was read the next morning, so that day is not covered yet.
     assert result["covered_through"] == "2026-09-15"
     (filings,) = _sources(result, "sec-submissions-filings-")
@@ -969,6 +986,15 @@ def test_a_refused_rate_stops_the_run_and_the_contact_is_never_retained(ws: Work
             assert contact not in path.read_bytes()
 
 
+def test_a_5xx_index_answer_is_transient(ws: Workspace) -> None:
+    fake = _sec_fake()
+    fake.missing = 503  # EDGAR's archive is down for the holiday's index
+    result = _sec_run(ws, fake, FakeClock(SEC_NOW))
+    assert result["stopped"] is None
+    assert result["outcomes"] == {"COMPLETED": 5, "FAILED": 1}
+    assert result["outcome_classes"] == {"failed": 0, "empty": 0, "transient": 1}
+
+
 def test_a_holiday_index_refused_with_403_is_a_day_without_an_index(ws: Workspace) -> None:
     fake = _sec_fake()
     fake.missing = 403  # EDGAR's archive answers 403 for an index it does not hold
@@ -983,6 +1009,8 @@ def test_a_holiday_index_refused_with_403_is_a_day_without_an_index(ws: Workspac
     ]  # fmt: skip
     assert first["stopped"] is None
     assert first["outcomes"] == {"COMPLETED": 5, "FAILED": 1, "NO_DATA": 1}
+    # The refused index is failed; its quarter listing, which omits the day, is empty.
+    assert first["outcome_classes"] == {"failed": 1, "empty": 1, "transient": 0}
     # As with a 404, an answer read the next morning does not cover the day yet.
     assert first["covered_through"] == "2026-09-15"
     clock.advance(days=1)  # Friday

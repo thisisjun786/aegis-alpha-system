@@ -39,6 +39,7 @@ from aegis_alpha.application.maintain_config import (
 from aegis_alpha.application.maintain_qveris import QverisCaps, QverisPolicy
 from aegis_alpha.data import fred_collect as fred
 from aegis_alpha.data import sec_collect as sec
+from aegis_alpha.data.collection_outcome import CLASSES
 from aegis_alpha.data.opendart import OpenDartClient
 from aegis_alpha.data.opendart_cohort import CohortPolicy
 from aegis_alpha.data.qveris_client import QverisResponse, QverisTransportError
@@ -101,6 +102,7 @@ class DatedQveris(ScriptedQveris):
         self.crash_on_settlement = False
         self.settlement_down = False
         self.preflight_drops = 0
+        self.execute_down = False
 
     def request(
         self,
@@ -113,6 +115,10 @@ class DatedQveris(ScriptedQveris):
             self.preflight_drops -= 1
             self.calls.append(path)
             raise QverisTransportError(ssl.SSLEOFError("synthetic TLS drop"))
+        if path == "/tools/execute" and self.execute_down:
+            self.calls.append(path)
+            return QverisResponse(502, (("content-type", "text/html"),), b"<html>50x</html>",
+                                  self.clock.now, self.clock.now)  # fmt: skip
         if path == "/auth/usage/history/v2" and self.crash_on_settlement:
             self.crash_on_settlement = False
             raise KeyboardInterrupt  # the process dies after a paid call, before settling it
@@ -283,6 +289,30 @@ def test_qveris_preflight_transport_recovers_with_successful_maintain(tmp_path: 
     stages = cast("dict[str, dict[str, object]]", report["stages"])
     assert stages["qveris"]["status"] == "succeeded"
     assert stages["qveris"]["settled_after"] == {"succeeded": 2, "uncertain": 0, "released": 0}
+
+
+def _outcome_classes(report: dict[str, object]) -> dict[str, dict[str, int]]:
+    classes = cast("dict[str, dict[str, int]]", report["outcome_classes"])
+    stages = cast("dict[str, dict[str, object]]", report["stages"])
+    for provider, counts in classes.items():
+        assert tuple(counts) == CLASSES  # the same keys, in the same order, for every provider
+        assert stages[provider]["outcome_classes"] == counts
+    return classes
+
+
+def test_the_report_counts_failed_empty_and_transient_per_us_provider(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    del world.fred.history["GDP"]  # FRED: "The series does not exist."
+    world.sec.holidays = {MON}
+    world.sec.missing = 503  # EDGAR is down for the holiday's index
+    world.qveris.execute_down = True  # the gateway's 5xx page, no execution ID
+    report = world.run()
+    assert report["stopped_providers"] == ["qveris"]  # its 5xx page is unsettled
+    assert _outcome_classes(report) == {
+        "sec": {"failed": 0, "empty": 0, "transient": 1},
+        "fred": {"failed": 0, "empty": 1, "transient": 0},
+        "qveris": {"failed": 0, "empty": 0, "transient": 1},
+    }
 
 
 def test_two_daily_runs_continue_every_chain_and_repeat_nothing(tmp_path: Path) -> None:
@@ -637,6 +667,20 @@ def _kr_cutover(ws: Workspace, identity: dict[str, str]) -> dict[str, tuple[int,
     assert promote(ws, *prices, apply=True)["published"] is True
     names = ("classifications.kr.kind", "fundamentals.kr.dart", "prices.kr.eodhd")
     return {name: cast("tuple[int, str]", _head(ws, name)) for name in names}
+
+
+def test_the_report_counts_failed_empty_and_transient_for_dart(tmp_path: Path) -> None:
+    world = KrWorld(tmp_path)
+    world.dart.answers[("00000101", "2025", "11012", "CFS")] = (503, b"Service Unavailable")
+    report = world.run()
+    classes = _outcome_classes(report)
+    assert set(classes) == {"dart", "qveris"}
+    dart = cast("dict[str, dict[str, object]]", report["stages"])["dart"]
+    # Every statement answer but the completed one and the 5xx is OpenDART's 013.
+    no_data = cast("dict[str, int]", dart["outcomes"])["NO_DATA"]
+    assert classes["dart"] == {"failed": 0, "empty": no_data, "transient": 1}
+    assert no_data > 0
+    assert classes["qveris"] == {"failed": 0, "empty": 0, "transient": 0}
 
 
 def test_new_kr_listings_advance_identity_and_every_kr_chain(tmp_path: Path) -> None:

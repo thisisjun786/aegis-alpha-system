@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import TYPE_CHECKING, Final, cast
 
+from aegis_alpha.data import collection_outcome
 from aegis_alpha.data import fred_collect as fred
 from aegis_alpha.data.provider_request import COMPLETED, FAILED, NO_DATA, Request, Response
 from aegis_alpha.storage import collection_ledger as ledger
@@ -423,6 +424,7 @@ def collect_fred(  # noqa: PLR0913 -- every bound of one run is explicit
         "provider_calls": caller.calls,
         "asked": dict(sorted(caller.asked.items())),
         "outcomes": dict(sorted(caller.outcomes.items())),
+        "outcome_classes": collection_outcome.counts(caller.classes),
         "uncertain": caller.uncertain,
         "incomplete_queries": dict(sorted(run.incomplete.items())),
         "stopped": caller.stopped,

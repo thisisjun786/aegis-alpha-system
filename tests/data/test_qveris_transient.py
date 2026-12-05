@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from aegis_alpha.application.maintain_qveris import raw_asks
+from aegis_alpha.application.maintain_qveris import outcome_class, raw_asks
 from aegis_alpha.data.qveris_acquisition import acquire_jobs
 from aegis_alpha.data.qveris_batch import collect_cohort
 from aegis_alpha.data.qveris_client import QverisResponse
@@ -62,6 +62,7 @@ def test_a_5xx_page_without_usage_is_a_transient_candidate(tmp_path: Path) -> No
     (transient,) = ask.transient
     assert (transient.page, transient.http_status, transient.candidate) == (page, 502, True)
     assert transient.empty_reads >= 1
+    assert outcome_class(ask) == "transient"
     assert not (tmp_path / f"{page}.quarantine.json").exists()
 
 
