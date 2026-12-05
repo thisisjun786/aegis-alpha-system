@@ -414,7 +414,30 @@ def _heads(run: _Run, workspace: Workspace) -> dict[str, object]:
         and name not in run.uncertain
     )
     promotion_streaks(heads, previous, collected)
-    return {"datasets": heads, "previous_report": state}
+    for head in heads:
+        prior = previous.get(str(head["dataset_id"]))
+        sequence = prior.get("sequence") if prior is not None else None
+        generation = prior.get("generation_id") if prior is not None else None
+        head["previous_sequence"] = sequence if isinstance(sequence, int) else None
+        head["previous_generation_id"] = generation if isinstance(generation, str) else None
+    current = {str(head["dataset_id"]): head.get("generation_id") for head in heads}
+    checked = {
+        dataset_id: generation
+        for dataset_id, item in previous.items()
+        if isinstance(generation := item.get("generation_id"), str)
+    }
+    missing = sorted(
+        dataset_id
+        for dataset_id, generation in checked.items()
+        if not isinstance(head := current.get(dataset_id), str)
+        or not maintain_promotion.generation_in_chain(workspace, head, generation)
+    )
+    return {
+        "datasets": heads,
+        "previous_report": state,
+        "previous_generations_in_chain": (not missing) if checked else None,
+        "previous_generations_missing": missing,
+    }
 
 
 _START_BLOCKS: Final = ("no_calendar", "identity_unavailable", "no_reference")
