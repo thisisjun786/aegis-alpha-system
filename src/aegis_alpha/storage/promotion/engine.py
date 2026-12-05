@@ -96,6 +96,9 @@ _SAMPLE: Final = 20
 _DAY_US: Final = 86_400_000_000
 _BATCH: Final = 4096
 _LINK: Final = "sl:"
+# A mapper's optional second source row of a mapped row (``_ingest``).
+_ALSO_PIN: Final = "_aas_also_pin"
+_ALSO_COLUMNS: Final = {_ALSO_PIN: "INTEGER", "_aas_also_row_hash": "VARCHAR"}
 _TEMP: Final = (
     "src",
     "items",
@@ -132,13 +135,17 @@ def _q(name: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class _Flag:
-    """One flag condition: its rule, flag name, the column it names, and its SQL over a row."""
+    """One flag condition: its rule, flag name, the column it names, and its SQL over a row.
+
+    A flag whose detail differs per row carries it in the row column ``detail_column``.
+    """
 
     rule_id: str
     version: str
     flag: str
     detail: str
     condition: str
+    detail_column: str | None = None
 
 
 @dataclass(slots=True)
@@ -784,6 +791,7 @@ def _map(workspace: Workspace, spec: PromotionSpec) -> bool:
         "_aas_row_hash": "VARCHAR",
         "_aas_ingested_at_us": "BIGINT",
     }
+    expected |= _ALSO_COLUMNS if _ALSO_PIN in described else {}
     resolved = _resolved_column(spec)
     if resolved is not None:
         expected |= {"_aas_id_token": "VARCHAR", "_aas_id_at_us": "BIGINT"}
@@ -846,6 +854,54 @@ def _add_row_flags(spec: PromotionSpec, finals: list[tuple[str, str]], flags: li
         flags.append(_Flag(spec.mapper.name, str(spec.mapper.major), flag, "", alias))
 
 
+def _ingest(
+    workspace: Workspace,
+    spec: PromotionSpec,
+    sources: list[_Source],
+    finals: list[tuple[str, str]],
+    flags: list[_Flag],
+) -> str:
+    """A mapped row's ingestion: its own time, else its source's ``sl:`` link.
+
+    A mapper that derives a row from another source row (Norgate's ex-date from the next
+    session, which may sit in a later part) names it in ``_aas_also_pin`` and
+    ``_aas_also_row_hash``. The row is ingested once both sources are linked, at the later
+    link, and the second source's ``sl:`` link and row hash are its ``evidence_source``
+    flag under the mapper's ``name@major``, so lineage names both.
+    """
+    links = " ".join(
+        f"WHEN {index} THEN {'NULL' if source.retrieved_at_us is None else source.retrieved_at_us}"
+        for index, source in enumerate(sources)
+    )
+    ingest = f"coalesce(_aas_ingested_at_us, CASE _aas_pin {links} END)"
+    if _ALSO_PIN not in _columns(workspace.market, _t("map")):
+        return ingest
+    snapshots = " ".join(
+        f"WHEN {index} THEN {formats.sql_literal(_LINK + source.pin.source_id)}"
+        for index, source in enumerate(sources)
+    )
+    finals.append(("_aas_ev", f"{_ALSO_PIN} IS NOT NULL"))
+    finals.append(
+        ("_aas_ev_detail", f"(CASE {_ALSO_PIN} {snapshots} END) || ' ' || _aas_also_row_hash")
+    )
+    flags.append(
+        _Flag(
+            spec.mapper.name,
+            str(spec.mapper.major),
+            "evidence_source",
+            "",
+            "_aas_ev",
+            detail_column="_aas_ev_detail",
+        )
+    )
+    second = f"CASE {_ALSO_PIN} {links} END"
+    return (
+        f"CASE WHEN {_ALSO_PIN} IS NULL THEN {ingest} "
+        f"WHEN ({ingest}) IS NULL OR ({second}) IS NULL THEN NULL "
+        f"ELSE greatest({ingest}, {second}) END"
+    )
+
+
 def _rows(
     workspace: Workspace,
     spec: PromotionSpec,
@@ -894,11 +950,7 @@ def _rows(
             finals.append((alias, f"coalesce({condition}, false)"))
             flags.append(_Flag(found.rule_id, found.version, flag, column, alias))
     _add_row_flags(spec, finals, flags)
-    links = " ".join(
-        f"WHEN {index} THEN {'NULL' if source.retrieved_at_us is None else source.retrieved_at_us}"
-        for index, source in enumerate(sources)
-    )
-    finals.append(("_aas_ingest", f"coalesce(_aas_ingested_at_us, CASE _aas_pin {links} END)"))
+    finals.append(("_aas_ingest", _ingest(workspace, spec, sources, finals, flags)))
     for index, column in enumerate(TIME_COLUMNS):
         rule = spec.time_rules[column]
         session = (f"_aas_c{index}_open", f"_aas_c{index}_close") if index in calendars else None
@@ -946,7 +998,7 @@ def _rows(
                 f"coalesce(_aas_ingest < _aas_rb{index}, false) AS _aas_th{index}",
             )
         )
-    selected.extend(flag.condition for flag in flags)
+    selected.extend(name for flag in flags for name in (flag.condition, flag.detail_column) if name)
     record, plain = record_identity_sql(spec.domain)
     market.execute(
         f"CREATE OR REPLACE TEMP TABLE {_t('rows')} AS SELECT *, "
@@ -1158,6 +1210,7 @@ def _delta(  # noqa: PLR0913 -- one union spells both revision shapes column by 
             else "'ohlcv' AS \"fields\""
         )
     asserted += [f"{flag.condition} AS {flag.condition}" for flag in flags]
+    asserted += [flag.detail_column for flag in flags if flag.detail_column]
     for index, column in enumerate(TIME_COLUMNS):
         rule = spec.time_rules[column]
         from_rule = "_aas_op = 'ASSERT'" if rule.basis == "record" else "true"
@@ -1190,6 +1243,9 @@ def _delta(  # noqa: PLR0913 -- one union spells both revision shapes column by 
     if stage_fields:
         removed.append('"fields"' if _has_fields(market) else "'ohlcv' AS \"fields\"")
     removed += [f"false AS {flag.condition}" for flag in flags]
+    removed += [
+        f"CAST(NULL AS VARCHAR) AS {flag.detail_column}" for flag in flags if flag.detail_column
+    ]
     removed += [f"false AS {flag.condition}" for flag in time_flags]
     removed.append("-1 AS _aas_pin")
     revision = formats.revision_id_sql(
@@ -1255,7 +1311,9 @@ def _flags(  # noqa: PLR0913 -- the plan's flags and the pass's shared inputs
         ordered = sorted(members, key=lambda item: item.detail)
         # A row flag names no column; its detail is NULL.
         detail = (
-            "CAST(NULL AS VARCHAR)"
+            ordered[0].detail_column
+            if len(ordered) == 1 and ordered[0].detail_column
+            else "CAST(NULL AS VARCHAR)"
             if all(not item.detail for item in ordered)
             else "concat_ws(',', "
             + ", ".join(

@@ -9,7 +9,7 @@ product of every later capital event's share ratio, and its ``dividend`` is the 
 in that same capital basis, on the last session before the ex-date. The mappers read those
 facts back as ``corporate_actions`` and resolve the instrument through (``norgate``,
 ``norgate_assetid``) at the start of the ex-date in the spec's ``timezone``. Both rows
-carry no collection time, so ingestion is the source's ``sl:`` retrieval, and their one time
+carry no collection time, so ingestion is the sources' ``sl:`` retrieval, and their one time
 input is ``ex_date`` (``exdate_open@1``).
 
 - ``norgate.dividends@1`` selects every row with a positive ``dividend``. The ex-date is the
@@ -20,7 +20,9 @@ input is ``ex_date`` (``exdate_open@1``).
   inputs) for ``float_shortest@1``. ``action_id`` is ``dividend:<ex-date>``, the currency
   ``USD``. Any nonzero dividend is selected: a row whose dividend, close or unadjusted close
   is not finite and positive is ``invalid`` and keeps no amount. A next row whose ``date`` is
-  not at midnight gives no ex-date, which refuses the row.
+  not at midnight gives no ex-date, which refuses the row. When the next session sits in
+  another pinned part, that row is the dividend's second source (``_aas_also_pin``): the
+  dividend is ingested once both parts are linked and its lineage names both.
 - ``norgate.capital_adjustments@1`` selects the sessions where the series' capital factor
   ``f = unadjusted_close / close`` steps. The ratio is ``f`` of the asset's previous row
   over ``f`` of this row: the new shares per old share of every capital event Norgate folds
@@ -141,14 +143,20 @@ class NorgateDividends(_NorgateActions):
             _positive(name) for name in ("dividend", "close", "unadjusted_close")
         )
         paid = 'CAST(CAST("dividend" AS DOUBLE) * "unadjusted_close" / "close" AS FLOAT)'
+        series = 'OVER (PARTITION BY assetid ORDER BY "date")'
+        # The next session in another pinned part is this row's second source.
+        other = "_aas_next_pin <> _aas_pin"
         return (
             self._action(zone, "dividend", "_aas_ex")
             + f"CASE WHEN {present} THEN {paid} END AS amount, "  # noqa: S608 -- engine-named relation
             "CAST(NULL AS DECIMAL(38,12)) AS ratio, 'USD' AS currency, "
             f"CASE WHEN {present} THEN 'present' ELSE 'invalid' END AS value_state, "
-            "_aas_ex AS _aas_t_ex_date "
-            f'FROM (SELECT *, lead({_DAY}) OVER (PARTITION BY assetid ORDER BY "date") AS _aas_ex, '
-            'lead("date") OVER (PARTITION BY assetid ORDER BY "date") AS _aas_next '
+            "_aas_ex AS _aas_t_ex_date, "
+            f"CASE WHEN {other} THEN _aas_next_pin END AS _aas_also_pin, "
+            f"CASE WHEN {other} THEN _aas_next_hash END AS _aas_also_row_hash "
+            f"FROM (SELECT *, lead({_DAY}) {series} AS _aas_ex, "
+            f'lead("date") {series} AS _aas_next, lead(_aas_pin) {series} AS _aas_next_pin, '
+            f"lead(_aas_row_hash) {series} AS _aas_next_hash "
             f"FROM {source} WHERE adjustment_type = 'CAPITAL') "
             'WHERE ("dividend" <> 0 OR isnan("dividend")) AND _aas_next IS NOT NULL'
         )

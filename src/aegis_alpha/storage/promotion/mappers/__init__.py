@@ -21,7 +21,11 @@ prefixes it reads, so a spec cannot promote one provider's rows into another's d
   classification's ``subject_id``) and ``fields`` when the mapper emits it, with each
   numeric column left as its raw source value for the spec's decimal rule;
 - one ``_aas_t_<name>`` column per time input the mapper declares;
-- one BOOLEAN column per row flag the mapper declares (``row_flags``).
+- one BOOLEAN column per row flag the mapper declares (``row_flags``);
+- optionally ``_aas_also_pin`` (INTEGER) and ``_aas_also_row_hash`` (VARCHAR), a second
+  staged source row the mapped row is derived from (NULL when there is none): the row is
+  ingested at the later of both sources' ingestion and records the second one's ``sl:``
+  link and row hash in an ``evidence_source`` flag under the mapper's ``name@major``.
 
 A domain whose rows always name an instrument needs a mapper with an identity key. A
 classification's subject may instead come from a source that carries the subject's
