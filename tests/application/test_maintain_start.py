@@ -8,6 +8,7 @@ is asked: ``jobs.enabled`` is false in every run here. Every symbol, rate and da
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
@@ -16,8 +17,9 @@ import pytest
 
 from aegis_alpha.application.maintain import Ports, plan_maintenance, run_maintenance
 from aegis_alpha.application.maintain_config import MaintainConfig, parse_config
+from aegis_alpha.storage import maintain_promotion
 from aegis_alpha.storage.paths import load_paths
-from aegis_alpha.storage.workspace import initialize, open_workspace
+from aegis_alpha.storage.workspace import Workspace, initialize, open_workspace
 from tests.data.qveris_support import bulk_job, fx_job
 from tests.storage.test_qveris_actions import EX, _dividend, _fx_rows, _split, replay
 
@@ -195,3 +197,81 @@ def test_an_unknown_or_unstartable_start_refuses_the_whole_configuration(
     initialize(home)
     with pytest.raises((ValueError, TypeError), match=message):
         parse_config(load_paths(home), {"jobs": {"enabled": True, "start": start}})
+
+
+def _heads_stage(report: dict[str, object]) -> dict[str, object]:
+    return cast("dict[str, object]", cast("dict[str, object]", report["stages"])["heads"])
+
+
+def _fx_head(report: dict[str, object]) -> dict[str, object]:
+    heads = cast("list[dict[str, object]]", _heads_stage(report)["datasets"])
+    return next(item for item in heads if item["dataset_id"] == FX)
+
+
+def _rewrite_generation(workspace: Workspace, old: str, new: str) -> None:
+    """Give a published generation a new id in both stores, past the immutability trigger.
+
+    DuckDB cannot re-key a referenced row, so the market marker is copied under the new id
+    with a shifted version, sequence and operation id before its rows move over.
+    """
+    state, market = workspace.state, workspace.market
+    market.execute("CREATE TEMP TABLE moved AS SELECT * FROM market_generations "
+                   "WHERE generation_id=?", [old])  # fmt: skip
+    market.execute("UPDATE moved SET generation_id=?, operation_id=operation_id || 'x', "
+                   "version=version || 'x', sequence=sequence + 1000", [new])  # fmt: skip
+    market.execute("INSERT INTO market_generations SELECT * FROM moved")
+    for (table,) in market.execute(
+        "SELECT table_name FROM information_schema.columns "
+        "WHERE column_name='generation_id' AND table_name NOT IN ('market_generations', 'moved')"
+    ).fetchall():
+        market.execute(f"UPDATE {table} SET generation_id=? WHERE generation_id=?",  # noqa: S608 -- catalog table names
+                       [new, old])  # fmt: skip
+    market.execute("DELETE FROM market_generations WHERE generation_id=?", [old])
+    market.execute("DROP TABLE moved")
+    trigger = "immutable_dataset_versions_update"
+    (sql,) = state.execute("SELECT sql FROM sqlite_master WHERE name=?", (trigger,)).fetchone()
+    state.execute(f"DROP TRIGGER {trigger}")
+    state.execute("UPDATE dataset_versions SET generation_id=? WHERE generation_id=?", (new, old))
+    state.execute(sql)
+
+
+def test_heads_report_the_previous_head_and_whether_its_generation_is_still_on_the_chain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _home(tmp_path)
+    config = MaintainConfig(start=(FX,))
+    first = _run(home, config, NOW)
+    head = _fx_head(first)
+    generation = head["generation_id"]
+    assert isinstance(generation, str)
+    assert (head["previous_sequence"], head["previous_generation_id"]) == (None, None)
+    assert _heads_stage(first)["previous_generations_in_chain"] is None
+
+    second = _run(home, config, NOW + timedelta(hours=1))
+    head = _fx_head(second)
+    assert (head["sequence"], head["generation_id"]) == (1, generation)
+    assert (head["previous_sequence"], head["previous_generation_id"]) == (1, generation)
+    stage = _heads_stage(second)
+    assert (stage["previous_generations_in_chain"], stage["previous_generations_missing"]) == (
+        True,
+        [],
+    )
+
+    real = cast("Callable[..., dict[str, object]]", maintain_promotion.promote_datasets)
+    rewritten = "gen-rewritten-synthetic"
+
+    def rewriting(workspace: Workspace, **kwargs: object) -> dict[str, object]:
+        result = real(workspace, **kwargs)
+        _rewrite_generation(workspace, generation, rewritten)
+        return result
+
+    monkeypatch.setattr(maintain_promotion, "promote_datasets", rewriting)
+    third = _run(home, config, NOW + timedelta(hours=2))
+    assert third["failed_stages"] == [], _promote(third)
+    head = _fx_head(third)
+    assert (head["generation_id"], head["previous_generation_id"]) == (rewritten, generation)
+    stage = _heads_stage(third)
+    assert (stage["previous_generations_in_chain"], stage["previous_generations_missing"]) == (
+        False,
+        [FX],
+    )
