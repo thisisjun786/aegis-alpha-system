@@ -2011,6 +2011,20 @@ def dataset_heads(workspace: Workspace, *, now: datetime) -> list[dict[str, obje
         return _dataset_heads(workspace, now=now)
 
 
+def generation_in_chain(workspace: Workspace, head_generation_id: str, generation_id: str) -> bool:
+    """Whether ``generation_id`` is the head or an ancestor of it in the committed chain."""
+    row = workspace.state.execute(
+        "WITH RECURSIVE chain(generation_id, parent_generation_id) AS ("
+        "SELECT generation_id, parent_generation_id FROM dataset_versions "
+        "WHERE generation_id=? AND status='committed' "
+        "UNION ALL SELECT v.generation_id, v.parent_generation_id FROM dataset_versions v "
+        "JOIN chain c ON v.generation_id=c.parent_generation_id WHERE v.status='committed') "
+        "SELECT 1 FROM chain WHERE generation_id=? LIMIT 1",
+        (head_generation_id, generation_id),
+    ).fetchone()
+    return row is not None
+
+
 def _dataset_heads(workspace: Workspace, *, now: datetime) -> list[dict[str, object]]:
     heads: list[dict[str, object]] = []
     for dataset_id, version, sequence, rows, generation_id in workspace.state.execute(
@@ -2031,6 +2045,7 @@ def _dataset_heads(workspace: Workspace, *, now: datetime) -> list[dict[str, obj
                 "dataset_id": str(dataset_id),
                 "version": str(version),
                 "sequence": int(sequence),
+                "generation_id": str(generation_id),
                 "rows": int(rows),
                 "watermarks": watermarks,
                 **freshness(workspace, str(dataset_id), str(generation_id), now),
@@ -2038,8 +2053,9 @@ def _dataset_heads(workspace: Workspace, *, now: datetime) -> list[dict[str, obj
         )
     listed = {str(item["dataset_id"]) for item in heads}
     heads.extend(
-        {"dataset_id": entry.dataset_id, "version": None, "sequence": None, "rows": 0,
-         "watermarks": {}, **freshness(workspace, entry.dataset_id, None, now)}
+        {"dataset_id": entry.dataset_id, "version": None, "sequence": None,
+         "generation_id": None, "rows": 0, "watermarks": {},
+         **freshness(workspace, entry.dataset_id, None, now)}
         for entry in CATALOG if entry.dataset_id not in listed
     )  # fmt: skip
     heads.sort(key=lambda item: str(item["dataset_id"]))

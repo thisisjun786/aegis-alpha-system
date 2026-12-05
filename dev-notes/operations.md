@@ -1640,10 +1640,16 @@ identity 단계는 그 목록의 행을 등록된 FMP ISIN으로 Norgate 상품�
 head chain의 market 행과 패키지 선언 달력만 읽어 구하며 새 상태를 쓰거나 공급자를 부르지 않는다. 신선도는 종료
 코드에 영향이 없다(종료 코드 반영은 운영과 따로 정한다). `heads.previous_report`는 직전 실행 보고를 읽은 결과
 (`read`, `missing`, `unreadable`, `other_installation`, `no_heads`)다. `plan`의 `heads`도 같은 필드를 내지만 직전
-보고를 읽지 않으므로 `zero_promotion_runs`는 `null`이다.
+보고를 읽지 않으므로 `zero_promotion_runs`는 `null`이다. 실행 단위로 `heads.previous_generations_in_chain`은 직전 보고의 모든 head
+generation id가 지금 그 dataset의 committed chain(head에서 `parent_generation_id`를 따라간 것)에 아직 있는지(`true`/`false`)이고,
+확인할 직전 generation id가 없으면 `null`이다. 없는 것의 dataset id는 정렬된 `heads.previous_generations_missing`에 나오며
+(직전 보고에 있던 dataset의 head가 사라진 경우 포함), 발행된 generation을 다시 쓴 실행은 `false`로 드러난다. 보고만 하며 새 저장소는 없다.
 
 | 필드 | 뜻 |
 | --- | --- |
+| `generation_id` | head generation의 id. head가 없으면 `null` |
+| `previous_sequence` | 직전 실행 보고에서 이 dataset의 `sequence`. 직전 보고에 없으면 `null` |
+| `previous_generation_id` | 직전 실행 보고에서 이 dataset의 `generation_id`. 직전 보고에 없거나(이 필드가 생기기 전 보고 포함) head가 없었으면 `null` |
 | `data_through` | head chain에서 TOMBSTONE이 아닌 행의 가장 늦은 날짜(아래 도메인별 열). 날짜 있는 행이 없으면 `null` |
 | `expected_through` | 이 실행 시각에 데이터가 닿아야 할 날짜. 기대가 없거나 동결이면 `null` |
 | `lag_sessions` | `data_through` 뒤로 `expected_through`까지 빠진 수. 단위는 `lag_unit` |
@@ -1672,11 +1678,12 @@ XKRX)에서 실행 시각까지 마감한 마지막 세션, OpenDART는 서울 �
 이 필드는 추가된 것이라 보고 스키마 이름은 `aas-maintain-report-v1` 그대로다.
 
 ```json
-{"dataset_id": "prices.kr.eodhd", "version": "12", "sequence": 12, "rows": 1000,
+{"dataset_id": "prices.kr.eodhd", "version": "12", "sequence": 12, "generation_id": "prm-0f3a", "rows": 1000,
  "watermarks": {"qveris/all": {"through_us": 1785139200000000, "version": "12"}},
  "data_through": "2026-07-01", "expected_through": "2026-07-27", "lag_sessions": 17,
  "lag_unit": "sessions", "stale_after": 2, "freshness": "stale", "stale_reasons": ["lag"],
- "stale_series": [], "zero_promotion_runs": 3, "survivorship": null, "unresolved_listings": null}
+ "stale_series": [], "zero_promotion_runs": 3, "survivorship": null, "unresolved_listings": null,
+ "previous_sequence": 11, "previous_generation_id": "prm-09c1"}
 ```
 
 위 값도 형식 예시일 뿐 측정값이 아니다.
