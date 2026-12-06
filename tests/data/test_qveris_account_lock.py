@@ -4,7 +4,7 @@ import hashlib
 import selectors
 import subprocess
 import sys
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
@@ -13,10 +13,7 @@ from aegis_alpha.data.qveris_acquisition import acquire_jobs
 from aegis_alpha.data.qveris_store import QverisStore
 from tests.data.test_qveris_acquisition import FakeQveris, eod_job
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-# Serial: these tests take the host-wide Qveris account lease (an abstract Unix socket named by
+# Serial: these tests take the host-wide Qveris account lease (a flock on a /tmp file named by
 # the synthetic account), so every file that takes it runs in one xdist worker.
 pytestmark = pytest.mark.xdist_group("qveris-account-lease")
 
@@ -109,7 +106,24 @@ with QverisStore(Path(sys.argv[1]), sys.argv[2]):
             with pytest.raises(BlockingIOError), QverisStore(tmp_path / "second", account):
                 pytest.fail("competing account admitted")
         finally:
-            process.terminate()
+            process.kill()
             process.communicate(timeout=10)
     with QverisStore(tmp_path / "second", account):
         pass
+
+
+def test_planted_symlink_at_the_lease_is_refused(tmp_path: Path) -> None:
+    account = hashlib.sha256(str(tmp_path).encode()).hexdigest()
+    lease = Path("/tmp") / f"aas-qveris-{hashlib.sha256(account.encode()).hexdigest()}.lock"  # noqa: S108 -- the lease path is the contract
+    target = tmp_path / "target"
+    lease.symlink_to(target)
+    try:
+        with (
+            pytest.raises(OSError, match="symbolic link"),
+            QverisStore(tmp_path / "first", account),
+        ):
+            pytest.fail("symlinked lease admitted")
+    finally:
+        lease.unlink()
+    assert not target.exists()
+    assert not (tmp_path / "first").exists()
