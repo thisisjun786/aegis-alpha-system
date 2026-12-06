@@ -747,7 +747,7 @@ def test_duckdb_exhaustion_rolls_back_as_a_budget_error(tmp_path: Path) -> None:
     connection.close()
 
 
-def test_commit_exhaustion_rolls_back_as_a_budget_error(tmp_path: Path) -> None:
+def test_commit_exhaustion_publishes_nothing(tmp_path: Path) -> None:
     """A COMMIT that cannot pin or allocate the index blocks it merges publishes nothing.
 
     Once the insert itself fit, DuckDB fails that COMMIT and invalidates the database, so
@@ -783,7 +783,6 @@ def test_commit_exhaustion_rolls_back_as_a_budget_error(tmp_path: Path) -> None:
             connection.close()
         if marker is not None:
             break
-        # The whole transaction is gone: no marker, no row, and the head is unchanged.
         with duckdb.connect(str(path), read_only=True) as reopened:
             assert reopened.execute("SELECT count(*) FROM market_generations").fetchone() == (1,)
             assert reopened.execute(

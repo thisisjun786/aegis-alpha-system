@@ -8,8 +8,8 @@ These builders deliberately do not port ``validate_partition`` checks for
 required-column nulls, adjustment/source identity, date-coverage bounds, or
 partition-year consistency. The glob selects only ``part-*.parquet``. Basis
 parity is set-based by key, while the pyarrow oracle compares aligned sorted
-rows positionally. In some single-file ``read_parquet`` query shapes DuckDB has
-mis-evaluated both ``isnan(NaN)`` and direct comparisons involving NaN;
+rows positionally. In some single-file ``read_parquet`` query shapes DuckDB
+mis-evaluates both ``isnan(NaN)`` and direct comparisons involving NaN;
 separately, DuckDB's documented PostgreSQL-style NaN ordering differs from the
 pyarrow oracle's IEEE behavior. ``isfinite`` and ``isinf`` remain correct on the
 affected scan path. The sole comparison helper therefore defines an ordered
