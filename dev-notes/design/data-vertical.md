@@ -2313,7 +2313,10 @@ ISIN이 Norgate 상품에 이어진다([유지보수 실행](#유지보수-실�
   대량 게시의 결과 판정 뒤 취소가 증명되면 원래 오류 그대로 나간다.
   제약 위반이 인용한 key에 같은 문구가 들어 있어도 마찬가지다. 연결이 이미 쥔 메모리보다 낮은 한도로
   내리는 것을 DuckDB가 거절한 OOM도 이 경계 안에서 `ComputeResourceError`가 된다. COMMIT이 실패하면 DuckDB가 이미 트랜잭션을 끝내므로,
-  뒤따르는 ROLLBACK의 "no transaction is active" 거절이 원래 오류를 덮지 않는다(`market.rollback`). 이
+  뒤따르는 ROLLBACK의 "no transaction is active" 거절이 원래 오류를 덮지 않는다(`market.rollback`).
+  메모리가 고갈된 COMMIT은 데이터베이스를 무효화할 수도 있다. 그러면 그 연결은 ROLLBACK을 포함한 모든 문을
+  거절하고(`market.rollback`은 이 거절도 넘긴다) 파일은 마지막 커밋 상태를 유지하며, 대량 게시의 결과 판정은
+  그 연결로 증거를 읽을 수 없어 `PublicationOutcomeUnknownError`가 된다. 이
   경계(`market.budgeted`)는 `aas db migrate`의 market 단계와 `aas db compact`의 market 복사에도 쓰이며,
   둘 다 설치본 자체의 한도가 아니라 compute lease의 DuckDB 몫으로 낮춘 연결에서 실행한다. migration은
   admission 뒤 작업 공간에 lease를 걸어(`Workspace.market_lease`) PREPARED 승격의 carry 검사가 끝나며 한도를
@@ -3327,7 +3330,7 @@ checksum은 테스트에 기록된 값으로 고정된다.
 | DV-462 | `PREPARED` storage operation이 남으면 operations 확인이 실패한다 | `tests/application/test_cutover.py::test_a_prepared_operation_fails_the_operations_check` | 구현 |
 | DV-463 | core schema가 현재 버전이 아닌 설치본은 schema 확인이 `outdated`로 실패한다 | `tests/application/test_cutover.py::test_an_outdated_core_schema_fails_the_schema_check` | 구현 |
 | DV-464 | runbook 리허설은 설치본 밖 삭제·systemd·receipt를 실행하지 않고, 별도 블록인 리허설 정리는 끝까지 마친 리허설의 모든 출력 경로만 지운다 | `tests/application/test_cutover.py::test_the_rehearsal_writes_only_paths_its_cleanup_removes` | 구현 |
-| DV-465 | 삽입 뒤 COMMIT에서 메모리가 고갈되고 marker와 행이 남지 않은 대량 게시는 `ComputeResourceError`가 된다 | `tests/storage/test_bulk_generation.py::test_commit_exhaustion_rolls_back_as_a_budget_error` | 구현 |
+| DV-465 | 삽입 뒤 COMMIT에서 메모리가 고갈된 대량 게시는 marker와 행을 남기지 않는다. DuckDB가 그 COMMIT으로 데이터베이스를 무효화하면 그 연결로는 결과를 읽을 수 없어 `PublicationOutcomeUnknownError`가 되고, 파일은 마지막 커밋 상태를 유지한다 | `tests/storage/test_bulk_generation.py::test_commit_exhaustion_publishes_nothing` | 구현 |
 | DV-466 | COMMIT 제약 실패 뒤 다른 writer의 불완전한 marker를 성공으로 채택하지 않고 결과 미확정을 보고한다. 인용한 key의 용량 문구는 `ComputeResourceError`로 오인되지 않으며 원래 오류가 예외 문맥에 남는다 | `tests/storage/test_bulk_generation.py::test_a_failed_commit_does_not_adopt_a_rivals_incomplete_marker` | 구현 |
 | DV-467 | core migration의 market 단계는 compute lease의 DuckDB 몫에서 실행하고, 그 COMMIT의 고갈은 intent를 남긴 채 `ComputeResourceError`가 된다 | `tests/storage/test_migration.py::test_an_exhausted_market_step_is_a_budget_error_under_the_lease` | 구현 |
 | DV-468 | compact의 market 복사는 compute lease의 DuckDB 몫에서 실행하고, 고갈은 원본을 바꾸지 않은 채 `ComputeResourceError`가 된다 | `tests/storage/test_compaction.py::test_compaction_copies_under_the_lease_and_names_exhaustion` | 구현 |
