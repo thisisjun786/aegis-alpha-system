@@ -801,12 +801,14 @@ def _verify_marker(  # noqa: PLR0913 -- one marker's store, allowance and lookup
     *,
     retired: dict[str, dict[str, object]],
     present: set[str] | None,
+    only: frozenset[str] | None,
 ) -> tuple[str, int | None, tuple[int, int] | None]:
     """Verify one admitted marker with its intent and the tables it names.
 
     Returns the source ID, the retired row count when the source is retired, and the
     table and row counts when it is a completed live source. The marker, its manifest
-    and its intent are released on return, so one marker is live at a time.
+    and its intent are released on return, so one marker is live at a time. A source
+    outside ``only`` keeps every check but the stored-table one.
     """
     row = cast(
         "tuple[Any, ...]",
@@ -839,7 +841,8 @@ def _verify_marker(  # noqa: PLR0913 -- one marker's store, allowance and lookup
             operation=operation,
         )
         return source_id, cast("int", record["rows"]), None
-    _verify_stored(workspace, manifest, left, present)
+    if only is None or source_id in only:
+        _verify_stored(workspace, manifest, left, present)
     if operation["phase"] != "COMPLETED":
         return source_id, None, None
     return (
@@ -850,13 +853,19 @@ def _verify_marker(  # noqa: PLR0913 -- one marker's store, allowance and lookup
 
 
 def verify_sources(  # noqa: C901 -- live and retired commits under one admission
-    workspace: Workspace, *, budget: ComputeBudget | None = None, deep: bool = False
+    workspace: Workspace,
+    *,
+    budget: ComputeBudget | None = None,
+    deep: bool = False,
+    only: frozenset[str] | None = None,
 ) -> dict[str, object] | None:
     """Verify retained sources within whatever the caller's budget still allows.
 
     Every marker is matched to its intent, link and retirement record. A live table is
     compared with its recorded columns and row count; ``deep`` also rehashes its rows
-    against the recorded digest. The report is the same in both modes.
+    against the recorded digest. The report is the same in both modes. With ``only``, the
+    stored tables of the sources it names are checked and the others keep every other
+    check, so the counts in the report stay those of the whole library.
     """
     if not schema.ensure(workspace):
         return None
@@ -879,7 +888,13 @@ def verify_sources(  # noqa: C901 -- live and retired commits under one admissio
         present = None if deep else _table_names(conn)
         for rowid, charge in markers[kind]:
             source_id, retired_rows, counted = _verify_marker(
-                workspace, conn, rowid, remaining - charge, retired=retired, present=present
+                workspace,
+                conn,
+                rowid,
+                remaining - charge,
+                retired=retired,
+                present=present,
+                only=only,
             )
             marked.add(source_id)
             if retired_rows is not None:

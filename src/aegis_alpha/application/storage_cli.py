@@ -151,6 +151,12 @@ def _maintenance_options(name: str, command: argparse.ArgumentParser) -> None:
         command.add_argument(
             "--plan", action="store_true", help="Report versions and steps; write nothing"
         )
+    if name == "verify":
+        command.add_argument(
+            "--since",
+            type=Path,
+            help="Check only what changed since this earlier verify report",
+        )
     if name == "restore":
         command.add_argument("--backup", type=Path, required=True)
     if name == "compact":
@@ -302,7 +308,7 @@ def _maintenance(home: Path, args: argparse.Namespace) -> dict[str, object]:  # 
     from aegis_alpha.storage.migration import migrate_core_schema, plan_core_migration
     from aegis_alpha.storage.paths import DEFAULT_PATHS, load_paths
     from aegis_alpha.storage.run_schema import install_run_schema, migrate_run_schema
-    from aegis_alpha.storage.verification import verify_workspace
+    from aegis_alpha.storage.verify_scope import verify_report
     from aegis_alpha.storage.workspace import open_workspace
 
     if args.db_command == "restore":
@@ -345,7 +351,7 @@ def _maintenance(home: Path, args: argparse.Namespace) -> dict[str, object]:  # 
         if args.db_command == "recover":
             return _recover(home, budget)
         with open_workspace(home) as workspace:
-            return verify_workspace(workspace, budget=budget, deep=args.deep)
+            return verify_report(workspace, budget=budget, deep=args.deep, since=args.since)
 
 
 def _recover(home: Path, budget: ComputeBudget | None) -> dict[str, object]:
@@ -478,9 +484,9 @@ def _workspace_command(workspace: object, args: argparse.Namespace) -> dict[str,
 
             return source_link(workspace, apply=args.apply)
         if args.db_command == "verify":
-            from aegis_alpha.storage.verification import verify_workspace
+            from aegis_alpha.storage.verify_scope import verify_report
 
-            return verify_workspace(workspace, deep=args.deep)
+            return verify_report(workspace, deep=args.deep, since=args.since)
         if args.db_command == "quarantine":
             from aegis_alpha.storage.publication import quarantine
 

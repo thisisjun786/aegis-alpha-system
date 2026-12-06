@@ -73,6 +73,8 @@ from aegis_alpha.storage.market import (
 from aegis_alpha.storage.market_schema import DOMAIN_VERSIONS, DOMAINS, MIGRATIONS
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     import duckdb
 
 _WORK: Final = "the generation integrity checks"
@@ -369,6 +371,47 @@ def audit_market(
         audit_flag_references(connection)
         if deep:
             audit_duplicates(connection)
+
+
+def audit_generations(
+    connection: duckdb.DuckDBPyConnection,
+    budget: ComputeBudget | None,
+    generation_ids: Iterable[str],
+    *,
+    deep: bool,  # noqa: ARG001 -- the caller's depth; only a full audit acts on it
+) -> None:
+    """Pass or raise for the named generations alone, as ``audit_market`` does for all.
+
+    The core tables' catalog is checked in full. Each generation must have its marker in
+    a held domain, exactly the marker's row count in that domain, no row in any other
+    domain, and consistent flags. Every statement filters on ``generation_id``, so no
+    domain-wide aggregate or join runs. The domain-wide checks are not made here: rows
+    naming a generation without a marker, flags naming none, and (``deep``) duplicate
+    keys across generations. ``deep`` therefore adds nothing; only a full audit makes them.
+    """
+    check_core_names(connection)
+    with budgeted(connection, budget, _AUDIT):
+        check_core_catalog(connection)
+        domains = _held_domains(connection)
+        for generation_id in sorted(generation_ids):
+            marker = connection.execute(
+                "SELECT domain, row_count FROM market_generations WHERE generation_id=?",
+                [generation_id],
+            ).fetchone()
+            if marker is None or marker[0] not in domains:
+                raise ValueError("generation marker is missing or names a domain the store lacks")
+            for name in domains:
+                counted = _one(
+                    connection,
+                    f"SELECT count(*) FROM {_quote(name)} WHERE generation_id=?",  # noqa: S608 -- code-owned table
+                    [generation_id],
+                )
+                if name != marker[0] and counted:
+                    raise ValueError("generation contains rows in a foreign domain")
+                if name == marker[0] and counted != marker[1]:
+                    raise ValueError("market generation row count differs from its marker")
+            if _flags_held(connection):
+                check_generation_flags(connection, marker[0], generation_id)
 
 
 def audit_generation_counts(connection: duckdb.DuckDBPyConnection) -> None:

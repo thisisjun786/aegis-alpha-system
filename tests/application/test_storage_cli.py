@@ -36,6 +36,14 @@ def run_cli(*args: str, home: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+def logical(stdout: str) -> dict[str, object]:
+    """A verify report without the scope, coverage and timing keys the CLI adds to it."""
+    report = json.loads(stdout)
+    for key in ("scope", "scope_fallback", "scoped", "coverage", "phase_seconds"):
+        report.pop(key, None)
+    return report
+
+
 def test_configured_budget_verifies_backs_up_restores_and_installs_large_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -55,7 +63,7 @@ def test_configured_budget_verifies_backs_up_restores_and_installs_large_manifes
     monkeypatch.setenv("AAS_COMPUTE_LOCK_FILE", str(tmp_path / "compute.lock"))
     checked = run_cli("db", "verify", home=home)
     assert checked.returncode == 0, checked.stderr
-    verification = json.loads(checked.stdout)
+    verification = logical(checked.stdout)
     archive = tmp_path / "archive"
     saved = run_cli("db", "backup", "--output", str(archive), home=home)
     assert saved.returncode == 0, saved.stderr
@@ -78,7 +86,7 @@ def test_deep_verify_backup_and_restore_report_the_default_verification(tmp_path
     assert checked.returncode == 0, checked.stderr
     deep = run_cli("db", "verify", "--deep", home=home)
     assert deep.returncode == 0, deep.stderr
-    assert json.loads(deep.stdout) == json.loads(checked.stdout)
+    assert logical(deep.stdout) == logical(checked.stdout)
     archive = tmp_path / "archive"
     saved = run_cli("db", "backup", "--deep", "--output", str(archive), home=home)
     assert saved.returncode == 0, saved.stderr
@@ -95,7 +103,7 @@ def test_deep_verify_backup_and_restore_report_the_default_verification(tmp_path
     )
     assert restored.returncode == 0, restored.stderr
     report = json.loads(restored.stdout)
-    assert (report["verification"], report["deep"]) == (json.loads(checked.stdout), True)
+    assert (report["verification"], report["deep"]) == (logical(checked.stdout), True)
 
 
 @pytest.mark.parametrize("command", ["verify", "recover", "backup", "restore", "run-install"])
