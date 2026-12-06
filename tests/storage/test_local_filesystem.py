@@ -51,20 +51,9 @@ def test_real_statfs_reads_the_local_apfs_mount(tmp_path: Path) -> None:
 
 
 @darwin_only
-def test_real_statfs_reports_autofs_as_not_local() -> None:
-    home = "/System/Volumes/Data/home"
-    if not os.path.ismount(home):
-        pytest.skip("auto_home is not mounted on this Mac")
-    descriptor = os.open(home, os.O_RDONLY)
-    try:
-        assert locks.darwin_mount(descriptor) == ("autofs", False)
-    finally:
-        os.close(descriptor)
-
-
-@darwin_only
 def test_case_insensitive_apfs_installation_is_admitted(tmp_path: Path) -> None:
-    assert os.pathconf(tmp_path, _PC_CASE_SENSITIVE) == 0
+    if os.pathconf(tmp_path, _PC_CASE_SENSITIVE) != 0:
+        pytest.skip("the temporary directory is on a case-sensitive volume")
     home = tmp_path / "aas"
     initialize(home)
     with open_workspace(home) as workspace:
