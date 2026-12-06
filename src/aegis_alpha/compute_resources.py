@@ -1,17 +1,21 @@
 """Explicit shared compute budgets and leases; imports have no runtime side effects.
 
-Host ceilings are mandatory for automatic allocation: a private cgroup namespace
-cannot prove that visible ancestors describe every effective host restriction.
+Host ceilings are mandatory for automatic allocation on every platform. On Linux a
+private cgroup namespace cannot prove that visible ancestors describe every effective
+host restriction. On macOS there is no cgroup or affinity, so the observation is the
+whole host and the host ceilings remain the only operator-attested bound.
 """
 
 from __future__ import annotations
 
+import ctypes
 import fcntl
 import math
 import os
 import re
 import stat
-from collections.abc import Iterator, Mapping
+import sys
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -270,14 +274,7 @@ class VisibleLimits:
         return {HOST_CPU_ENV: str(self.cpu_limit), HOST_MEMORY_ENV: str(self.memory_headroom_bytes)}
 
 
-def inspect_visible_limits(pid: int = 0) -> VisibleLimits:
-    """Inspect a target PID from the observer's proc/cgroup namespace, without writes.
-
-    For Docker host attestation, the installer must execute this on the actual
-    host with the probe's host PID. Calling it inside a container is insufficient.
-    """
-    if type(pid) is not int or pid < 0:
-        raise ComputeResourceError("pid must be a nonnegative integer")
+def _linux_visible_limits(pid: int) -> VisibleLimits:
     try:
         affinity = set(os.sched_getaffinity(pid))
     except (AttributeError, OSError) as error:
@@ -300,6 +297,133 @@ def inspect_visible_limits(pid: int = 0) -> VisibleLimits:
         min(Fraction(cpus), *quotas) if quotas else Fraction(cpus),
         min(total, available, *headrooms),
     )
+
+
+_LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
+_HOST_VM_INFO64 = 4
+
+
+class _VmStatistics64(ctypes.Structure):
+    _fields_ = (
+        ("free_count", ctypes.c_uint32),
+        ("active_count", ctypes.c_uint32),
+        ("inactive_count", ctypes.c_uint32),
+        ("wire_count", ctypes.c_uint32),
+        ("zero_fill_count", ctypes.c_uint64),
+        ("reactivations", ctypes.c_uint64),
+        ("pageins", ctypes.c_uint64),
+        ("pageouts", ctypes.c_uint64),
+        ("faults", ctypes.c_uint64),
+        ("cow_faults", ctypes.c_uint64),
+        ("lookups", ctypes.c_uint64),
+        ("hits", ctypes.c_uint64),
+        ("purges", ctypes.c_uint64),
+        ("purgeable_count", ctypes.c_uint32),
+        ("speculative_count", ctypes.c_uint32),
+        ("decompressions", ctypes.c_uint64),
+        ("compressions", ctypes.c_uint64),
+        ("swapins", ctypes.c_uint64),
+        ("swapouts", ctypes.c_uint64),
+        ("compressor_page_count", ctypes.c_uint32),
+        ("throttled_count", ctypes.c_uint32),
+        ("external_page_count", ctypes.c_uint32),
+        ("internal_page_count", ctypes.c_uint32),
+        ("total_uncompressed_pages_in_compressor", ctypes.c_uint64),
+    )
+
+
+def _libsystem() -> ctypes.CDLL:
+    try:
+        return ctypes.CDLL(_LIBSYSTEM, use_errno=True)
+    except OSError as error:
+        raise ComputeResourceError("macOS system library is unavailable") from error
+
+
+def _darwin_sysctl_u64(name: str) -> int:
+    libc = _libsystem()
+    value = ctypes.c_uint64(0)
+    size = ctypes.c_size_t(ctypes.sizeof(value))
+    try:
+        status = libc.sysctlbyname(
+            name.encode("ascii"), ctypes.byref(value), ctypes.byref(size), None, ctypes.c_size_t(0)
+        )
+    except (AttributeError, ctypes.ArgumentError) as error:
+        raise ComputeResourceError(f"sysctl {name} is unavailable") from error
+    if status != 0 or size.value != ctypes.sizeof(value):
+        raise ComputeResourceError(f"sysctl {name} cannot be read")
+    return value.value
+
+
+def _darwin_vm_pages() -> tuple[int, int, int]:
+    """Return free pages, inactive pages and the page size in bytes."""
+    libc = _libsystem()
+    stats = _VmStatistics64()
+    count = ctypes.c_uint32(ctypes.sizeof(stats) // ctypes.sizeof(ctypes.c_uint32))
+    page = ctypes.c_size_t(0)
+    try:
+        libc.mach_host_self.restype = ctypes.c_uint32
+        task = ctypes.c_uint32.in_dll(libc, "mach_task_self_")
+        host = libc.mach_host_self()
+        try:
+            statistics = libc.host_statistics64(
+                host, _HOST_VM_INFO64, ctypes.byref(stats), ctypes.byref(count)
+            )
+            page_size = libc.host_page_size(host, ctypes.byref(page))
+        finally:
+            libc.mach_port_deallocate(task, host)
+    except (AttributeError, ValueError, ctypes.ArgumentError) as error:
+        raise ComputeResourceError("macOS memory statistics are unavailable") from error
+    if statistics != 0 or page_size != 0 or page.value < 1:
+        raise ComputeResourceError("macOS memory statistics cannot be read")
+    return stats.free_count, stats.inactive_count, page.value
+
+
+def _darwin_memory() -> tuple[int, int]:
+    """Return total and available bytes; available is free plus inactive pages.
+
+    Purgeable and speculative pages are excluded: speculative pages are already in
+    the free count and purgeable pages live inside the active and inactive queues.
+    """
+    free, inactive, page_size = _darwin_vm_pages()
+    return _darwin_sysctl_u64("hw.memsize"), (free + inactive) * page_size
+
+
+def _darwin_visible_limits(pid: int) -> VisibleLimits:
+    if pid != 0:
+        raise ComputeResourceError("macOS cannot inspect another process's capacity")
+    cpus = getattr(os, "process_cpu_count", os.cpu_count)()
+    if cpus is None or cpus < 1:
+        raise ComputeResourceError("CPU count is unavailable")
+    total, available = _darwin_memory()
+    if available > total:
+        raise ComputeResourceError("memory availability exceeds total")
+    return VisibleLimits(Fraction(cpus), min(total, available))
+
+
+_PLATFORM = sys.platform
+_BACKENDS: dict[str, Callable[[int], VisibleLimits]] = {
+    "linux": _linux_visible_limits,
+    "darwin": _darwin_visible_limits,
+}
+
+
+def inspect_visible_limits(pid: int = 0) -> VisibleLimits:
+    """Observe capacity through the platform backend, without writes.
+
+    Linux inspects the target PID from the observer's proc/cgroup namespace. For
+    Docker host attestation the installer must execute this on the actual host with
+    the probe's host PID; calling it inside a container is insufficient.
+
+    macOS has no cgroups or affinity, so only the calling process (pid 0) is
+    supported and the observation is the whole host: logical CPUs available to the
+    process and free plus inactive memory. Host ceilings stay mandatory.
+    """
+    if type(pid) is not int or pid < 0:
+        raise ComputeResourceError("pid must be a nonnegative integer")
+    backend = _BACKENDS.get(_PLATFORM)
+    if backend is None:
+        raise ComputeResourceError("automatic compute allocation is unsupported on this platform")
+    return backend(pid)
 
 
 def _host_cpu(value: object) -> Fraction:

@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import re
 import subprocess
 import sys
 from dataclasses import replace
@@ -52,7 +53,8 @@ def capacity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str,
         (directory / "memory.max").write_text("max")
         (directory / "memory.current").write_text("0")
     monkeypatch.setattr(resources, "_PROC_ROOT", proc)
-    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(20)))
+    monkeypatch.setattr(resources, "_PLATFORM", "linux")
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(20)), raising=False)
     return {resources.HOST_CPU_ENV: "20", resources.HOST_MEMORY_ENV: str(16 * GIB)}, cgroup
 
 
@@ -301,7 +303,7 @@ def test_host_pid_inspection_and_exact_ceiling_propagation(
         inspected.append(pid)
         return set(range(8))
 
-    monkeypatch.setattr(os, "sched_getaffinity", affinity)
+    monkeypatch.setattr(os, "sched_getaffinity", affinity, raising=False)
     visible = resources.inspect_visible_limits(123)
     assert inspected == [123]
     assert visible.cpu_limit == Fraction(1, 3)
@@ -358,3 +360,135 @@ def test_a_reserve_that_leaves_no_allowance_is_refused() -> None:
     budget = ComputeBudget(Fraction(1), 512 * 1024 * 1024)
     with pytest.raises(ComputeResourceError, match="no materialization allowance"):
         replace(budget, reserved_bytes=budget.available_bytes)
+
+
+def _darwin(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    cpus: int | None = 10,
+    total: int = 16 * GIB,
+    free: int = 3,
+    inactive: int = 5,
+) -> None:
+    monkeypatch.setattr(resources, "_PLATFORM", "darwin")
+    monkeypatch.setattr(os, "process_cpu_count", lambda: cpus, raising=False)
+    monkeypatch.setattr(resources, "_darwin_sysctl_u64", lambda _name: total)
+    monkeypatch.setattr(resources, "_darwin_vm_pages", lambda: (free, inactive, 16384))
+
+
+DARWIN_ENV = {resources.HOST_CPU_ENV: "8", resources.HOST_MEMORY_ENV: str(8 * GIB)}
+
+
+@pytest.mark.parametrize("missing", [resources.HOST_CPU_ENV, resources.HOST_MEMORY_ENV])
+def test_darwin_host_ceiling_is_still_mandatory(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    _darwin(monkeypatch)
+    env = {key: value for key, value in DARWIN_ENV.items() if key != missing}
+    with pytest.raises(ComputeResourceError, match=missing):
+        resolve_compute_budget(env)
+
+
+def test_darwin_observation_is_free_plus_inactive_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    _darwin(monkeypatch, cpus=10, free=100_000, inactive=50_000)
+    visible = resources.inspect_visible_limits()
+    assert visible.cpu_limit == Fraction(10)
+    assert visible.memory_headroom_bytes == 150_000 * 16384
+
+
+@pytest.mark.parametrize(
+    ("cpus", "observed_gib", "env", "expected"),
+    [
+        (10, 12, {}, (Fraction(8), 8 * GIB)),
+        (4, 12, {}, (Fraction(4), 8 * GIB)),
+        (10, 4, {}, (Fraction(8), 4 * GIB)),
+        (10, 12, {resources.CPU_ENV: "2.5"}, (Fraction(5, 2), 8 * GIB)),
+        (10, 12, {resources.MEMORY_ENV: str(2 * GIB)}, (Fraction(8), 2 * GIB)),
+    ],
+)
+def test_darwin_budget_is_minimum_of_host_observed_and_operator(
+    monkeypatch: pytest.MonkeyPatch,
+    cpus: int,
+    observed_gib: int,
+    env: dict[str, str],
+    expected: tuple[Fraction, int],
+) -> None:
+    cpu, headroom = expected
+    pages = observed_gib * GIB // 16384
+    _darwin(monkeypatch, cpus=cpus, free=pages // 4, inactive=pages - pages // 4)
+    budget = resolve_compute_budget({**DARWIN_ENV, **env})
+    assert budget.cpu_limit == cpu
+    assert budget.memory_headroom_bytes == headroom
+    assert budget.memory_limit_bytes == headroom * 4 // 5
+
+
+def test_darwin_availability_above_total_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _darwin(monkeypatch, total=GIB, free=GIB // 16384, inactive=1)
+    with pytest.raises(ComputeResourceError, match="exceeds total"):
+        resolve_compute_budget(DARWIN_ENV)
+
+
+def test_darwin_refuses_other_pids(monkeypatch: pytest.MonkeyPatch) -> None:
+    _darwin(monkeypatch)
+    with pytest.raises(ComputeResourceError, match="another process"):
+        resources.inspect_visible_limits(123)
+
+
+@pytest.mark.parametrize("cpus", [None, 0])
+def test_darwin_refuses_unknown_cpu_count(
+    monkeypatch: pytest.MonkeyPatch, cpus: int | None
+) -> None:
+    _darwin(monkeypatch, cpus=cpus)
+    with pytest.raises(ComputeResourceError, match="CPU count"):
+        resolve_compute_budget(DARWIN_ENV)
+
+
+@pytest.mark.parametrize("reader", ["_darwin_sysctl_u64", "_darwin_vm_pages"])
+def test_darwin_reader_failure_is_a_compute_error(
+    monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    _darwin(monkeypatch)
+
+    def fail(*_args: object) -> object:
+        raise ComputeResourceError("reader failed")
+
+    monkeypatch.setattr(resources, reader, fail)
+    with pytest.raises(ComputeResourceError, match="reader failed"):
+        resolve_compute_budget(DARWIN_ENV)
+
+
+def test_unknown_platform_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(resources, "_PLATFORM", "plan9")
+    with pytest.raises(ComputeResourceError, match="unsupported on this platform"):
+        resolve_compute_budget(DARWIN_ENV)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="real macOS backend")
+def test_real_macos_backend_matches_independent_sources() -> None:
+    def sysctl(name: str) -> int:
+        return int(
+            subprocess.run(  # noqa: S603
+                ["/usr/sbin/sysctl", "-n", name], capture_output=True, text=True, check=True
+            ).stdout
+        )
+
+    visible = resources.inspect_visible_limits()
+    memsize = sysctl("hw.memsize")
+    assert visible.cpu_limit == sysctl("hw.activecpu")
+    assert 0 < visible.memory_headroom_bytes <= memsize
+    total, available = resources._darwin_memory()
+    assert total == memsize
+    report = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True, check=True).stdout
+
+    def figure(pattern: str) -> int:
+        found = re.search(pattern, report)
+        assert found is not None
+        return int(found[1])
+
+    page = figure(r"page size of (\d+) bytes")
+    pages = {
+        name: figure(rf"Pages {name}:\s+(\d+)\.") for name in ("free", "inactive", "speculative")
+    }
+    expected = (pages["free"] + pages["inactive"] + pages["speculative"]) * page
+    # vm_stat free excludes speculative pages, host_statistics64 free includes them.
+    assert abs(available - expected) <= 0.1 * memsize
