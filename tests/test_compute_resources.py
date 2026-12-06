@@ -164,6 +164,15 @@ def test_unknown_or_unreadable_visible_capacity_refuses(
         resolve_compute_budget(env)
 
 
+def test_linux_backend_without_affinity_refuses(
+    capacity: tuple[dict[str, str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, _ = capacity
+    monkeypatch.delattr(os, "sched_getaffinity")
+    with pytest.raises(ComputeResourceError, match="CPU affinity"):
+        resolve_compute_budget(env)
+
+
 def test_memory_bounds_worker_and_queue_counts() -> None:
     budget = ComputeBudget(Fraction(20), 6 * MIB)
     assert budget.hash_workers == 3

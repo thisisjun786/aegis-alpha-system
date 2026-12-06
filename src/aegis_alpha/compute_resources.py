@@ -275,9 +275,12 @@ class VisibleLimits:
 
 
 def _linux_visible_limits(pid: int) -> VisibleLimits:
+    affinity_of = getattr(os, "sched_getaffinity", None)
+    if affinity_of is None:
+        raise ComputeResourceError("CPU affinity is unavailable")
     try:
-        affinity = set(os.sched_getaffinity(pid))
-    except (AttributeError, OSError) as error:
+        affinity = set(affinity_of(pid))
+    except OSError as error:
         raise ComputeResourceError("CPU affinity is unavailable") from error
     cpus, quotas, headrooms = _visible_limits(affinity, pid)
     memory = dict(
