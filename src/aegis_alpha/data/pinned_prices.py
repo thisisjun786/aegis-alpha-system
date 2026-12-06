@@ -31,7 +31,7 @@ from aegis_alpha.data.canonical_records import (
 from aegis_alpha.data.catalog_access import ArtifactReference, DatasetView
 from aegis_alpha.data.contracts import AdjustmentBasis
 from aegis_alpha.data.descriptor_tree import DescriptorTree
-from aegis_alpha.data.duckdb_engine import assert_v2_prerelease
+from aegis_alpha.data.duckdb_engine import assert_pinned_engine
 from aegis_alpha.data.price_schema import PARQUET_MEDIA_TYPE, PRICE_SCHEMA
 from aegis_alpha.data.serialization import canonical_json_bytes
 
@@ -326,7 +326,7 @@ def _read_verified(
         rows: list[dict[str, object]] = []
         truncated = False
         with _connection(budget, cancel_event) as connection:
-            assert_v2_prerelease(connection)
+            assert_pinned_engine(connection)
             for pin in selected:
                 check_cancelled(cancel_event)
                 _validate_prices(connection, pin)
