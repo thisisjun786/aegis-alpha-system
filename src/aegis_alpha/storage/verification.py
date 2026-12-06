@@ -215,15 +215,14 @@ def verify_publications(
 
     with phase(phase_seconds, "publications"):
         for generation in sorted(committed - parents):
-            members = None if scope is None else _chain_ids(workspace, generation)
-            if scope is None or members is None or not members.isdisjoint(scope.generations):
+            if scope is None or not scope.generations.isdisjoint(_chain_ids(workspace, generation)):
                 # A promoted chain is evidenced by its spec, manifest and flags, not an
                 # import document.
                 if is_promoted(workspace, generation):
                     verify_promotion(workspace, generation, budget=held, deep=deep)
                 else:
                     verify_sealed_publication(workspace, generation, budget=held)
-            covered.update(_chain_ids(workspace, generation) if members is None else members)
+            covered.update(_chain_ids(workspace, generation))
     if covered != committed:
         raise ValueError("committed publications are not covered by verified leaf chains")
     # The rows themselves, beyond what each chain's links and digests say: the core
@@ -234,7 +233,7 @@ def verify_publications(
         if scope is None:
             audit_market(workspace.market, budget, deep=deep)
         else:
-            audit_generations(workspace.market, budget, scope.generations, deep=deep)
+            audit_generations(workspace.market, budget, scope.generations)
     return versions, held
 
 

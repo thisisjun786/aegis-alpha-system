@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 PHASES = {
+    "scope",
     "core_names",
     "sqlite_integrity",
     "membership",

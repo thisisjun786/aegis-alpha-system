@@ -169,10 +169,22 @@ def _snapshots(
     new: set[str] = set()
     for snapshot_id, count, cited_old, cited_new in _stream(
         workspace.state.execute(
+            # A link is judged by its marker below, so its citations are never searched.
             "SELECT s.snapshot_id, (SELECT count(*) FROM source_files f "  # noqa: S608 -- code-owned SQL
-            f"WHERE f.snapshot_id=s.snapshot_id), {cited}{_old_generation(kinds)}), "
-            f"{cited}NOT {_old_generation(kinds)}) FROM source_snapshots s",
-            (*kinds, cursor, *kinds, cursor),
+            "WHERE f.snapshot_id=s.snapshot_id), "
+            f"CASE WHEN substr(s.snapshot_id,1,?)=? THEN 0 ELSE {cited}{_old_generation(kinds)}) "
+            f"END, CASE WHEN substr(s.snapshot_id,1,?)=? THEN 0 ELSE {cited}NOT "
+            f"{_old_generation(kinds)}) END FROM source_snapshots s",
+            (
+                len(LINK_PREFIX),
+                LINK_PREFIX,
+                *kinds,
+                cursor,
+                len(LINK_PREFIX),
+                LINK_PREFIX,
+                *kinds,
+                cursor,
+            ),
         )
     ):
         name = str(snapshot_id)
@@ -335,16 +347,17 @@ def verify_report(
     from aegis_alpha.storage.verification import verify_workspace  # noqa: PLC0415
 
     budget = budget or ComputeBudget(Fraction(1), 512 * 1024 * 1024)
-    coverage = measure(workspace, budget)
+    seconds: dict[str, float] = {}
     scope: Scope | None = None
     fallback: str | None = None
-    if since is not None:
-        resolved = resolve(workspace, since, budget)
-        if isinstance(resolved, str):
-            fallback = resolved
-        else:
-            scope = resolved
-    seconds: dict[str, float] = {}
+    with phase(seconds, "scope"):
+        coverage = measure(workspace, budget)
+        if since is not None:
+            resolved = resolve(workspace, since, budget)
+            if isinstance(resolved, str):
+                fallback = resolved
+            else:
+                scope = resolved
     report = verify_workspace(
         workspace, budget=budget, deep=deep, scope=scope, phase_seconds=seconds
     )

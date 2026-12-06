@@ -373,26 +373,49 @@ def audit_market(
             audit_duplicates(connection)
 
 
+def _check_marker_domains(connection: duckdb.DuckDBPyConnection, domains: tuple[str, ...]) -> None:
+    held = ", ".join(f"'{name}'" for name in domains)
+    if _one(
+        connection,
+        f"SELECT EXISTS (SELECT 1 FROM market_generations WHERE domain NOT IN ({held}))",  # noqa: S608 -- code-owned names
+        [],
+    ):
+        raise ValueError("generation marker names a domain the store does not hold")
+
+
+def _check_flag_markers(connection: duckdb.DuckDBPyConnection) -> None:
+    if _one(
+        connection,
+        # A marker's own domain is held by _check_marker_domains.
+        f"SELECT EXISTS (SELECT 1 FROM {_FLAGS} ANTI JOIN market_generations "  # noqa: S608 -- code-owned tables
+        "USING (generation_id))",
+        [],
+    ):
+        raise ValueError("a quality flag names no generation marker")
+
+
 def audit_generations(
     connection: duckdb.DuckDBPyConnection,
     budget: ComputeBudget | None,
     generation_ids: Iterable[str],
-    *,
-    deep: bool,  # noqa: ARG001 -- the caller's depth; only a full audit acts on it
 ) -> None:
     """Pass or raise for the named generations alone, as ``audit_market`` does for all.
 
-    The core tables' catalog is checked in full. Each generation must have its marker in
-    a held domain, exactly the marker's row count in that domain, no row in any other
-    domain, and consistent flags. Every statement filters on ``generation_id``, so no
-    domain-wide aggregate or join runs. The domain-wide checks are not made here: rows
-    naming a generation without a marker, flags naming none, and (``deep``) duplicate
-    keys across generations. ``deep`` therefore adds nothing; only a full audit makes them.
+    The core tables' catalog, every marker's domain and every flag's marker are checked
+    in full: they read no domain row. Each named generation must have its marker in a
+    held domain, exactly the marker's row count in that domain, no row in any other
+    domain, and consistent flags. Every domain statement filters on ``generation_id``,
+    so no domain-wide aggregate or join runs. Only a full audit finds a row naming a
+    generation without a marker, a damaged generation that is not named here, or a key
+    stored twice across generations.
     """
     check_core_names(connection)
     with budgeted(connection, budget, _AUDIT):
         check_core_catalog(connection)
         domains = _held_domains(connection)
+        _check_marker_domains(connection, domains)
+        if _flags_held(connection):
+            _check_flag_markers(connection)
         for generation_id in sorted(generation_ids):
             marker = connection.execute(
                 "SELECT domain, row_count FROM market_generations WHERE generation_id=?",
@@ -422,14 +445,8 @@ def audit_generation_counts(connection: duckdb.DuckDBPyConnection) -> None:
     """
     markers = "market_generations"
     domains = _held_domains(connection)
-    held = ", ".join(f"'{name}'" for name in domains)
     with budgeted(connection, None, _AUDIT):
-        if _one(
-            connection,
-            f"SELECT EXISTS (SELECT 1 FROM {markers} WHERE domain NOT IN ({held}))",  # noqa: S608 -- code-owned names
-            [],
-        ):
-            raise ValueError("generation marker names a domain the store does not hold")
+        _check_marker_domains(connection, domains)
         for name in domains:
             table = _quote(name)
             if _one(
@@ -469,14 +486,7 @@ def audit_flag_references(connection: duckdb.DuckDBPyConnection) -> None:
     flags = _FLAGS
     markers = "market_generations"
     with budgeted(connection, None, _AUDIT):
-        if _one(
-            connection,
-            # A marker's own domain is held by audit_generation_counts.
-            f"SELECT EXISTS (SELECT 1 FROM {flags} ANTI JOIN {markers} "  # noqa: S608 -- code-owned tables
-            "USING (generation_id))",
-            [],
-        ):
-            raise ValueError("a quality flag names no generation marker")
+        _check_flag_markers(connection)
         flagged = {
             str(row[0])
             for row in connection.execute(
