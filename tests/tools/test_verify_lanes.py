@@ -427,10 +427,28 @@ def test_dispatcher_reports_failed_lane_and_stops(harness: Harness, topology: st
 
 
 def test_setup_refuses_another_preparation_lock(harness: Harness) -> None:
-    result = harness.run('exec 9<"$FAKE_ROOT"; flock -n 9; "$FAKE_ROOT/scripts/verify-lane-style"')
+    result = harness.run(
+        'exec 9<"$FAKE_ROOT"; '
+        '"$FAKE_PYTHON" -c "import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)"; '
+        '"$FAKE_ROOT/scripts/verify-lane-style"',
+        FAKE_PYTHON=sys.executable,
+    )
     assert result.returncode != 0
     assert "another setup owns" in result.stderr
     assert not [call for call in harness.calls() if call["args"][0] == "sync"]
+
+
+def test_owned_command_leads_its_own_session_and_keeps_its_status(harness: Harness) -> None:
+    result = harness.run(
+        'source "$FAKE_ROOT/scripts/verify-lib.sh"; rc=0; '
+        'verify_run "$FAKE_PYTHON" -c "import os, sys; '
+        'sys.exit(0 if os.getsid(0) == os.getpgid(0) == os.getpid() else 9)" || rc=$?; '
+        'verify_run sh -c "exit 23" || echo "status=$?"; '
+        'verify_run missing-owned-command || echo "missing=$?"; exit "$rc"',
+        FAKE_PYTHON=sys.executable,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [f"status={_FAILURE}", "missing=127"]
 
 
 def test_cleanup_escalates_and_reaps_a_child_ignoring_term(harness: Harness) -> None:
