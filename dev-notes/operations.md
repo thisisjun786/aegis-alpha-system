@@ -610,7 +610,7 @@ head가 있으면 `--plan`도 head의 원천 테이블을 `pyarrow`로 검증한
 ## 검사·복구·백업
 
 ```bash
-aas db verify [--deep]
+aas db verify [--deep] [--since PREVIOUS_REPORT]
 aas db recover
 aas db quarantine --operation OPERATION_ID --reason REASON
 aas db backup --output /path/to/new-backup [--deep]
@@ -625,6 +625,32 @@ aas --home /path/to/new-home db restore --backup /path/to/new-backup [--deep]
 실행한다. `source-retire`는 백업이 어느 쪽이든 은퇴할 원천의 백업 행을 다시 해시한다. `migrate`·`run-install`·
 `run-migrate`가 `--backup-output`으로 만드는 백업도 기본 검증을 쓰고 `--deep`이면 deep으로 검증한다.
 compact는 새로 쓴 루트를 항상 deep으로 검증한다.
+
+`aas db verify --since PREVIOUS_REPORT`는 이전 검증 보고 이후에 바뀐 것만 검사한다. 기본값은 전체 검증이고
+`backup`·`restore`·`compact`·`migrate`에는 `--since`가 없다. 이전 보고가 끝낸 기록은 보고의 `coverage`
+(검증 시작 시점의 완료 operation 최대 시각과 그 시각까지의 operation·generation·원천·원천 파일 수)를 다시 세어
+같은 수가 나올 때만 "이미 검사한 것"으로 본다. 그렇지 않으면 전체 검증을 하고 `scope_fallback`에 이유를 적는다.
+
+| 검사 | 전체 | `--since` |
+|---|---|---|
+| SQLite integrity·foreign key | 모두 | 건너뜀 |
+| 멤버십·전략·문서·run·catalog | 모두 | 모두 |
+| 승격·봉인 chain | 모든 leaf | 새 generation을 포함한 chain만, 나머지는 chain만 걷는다 |
+| 시장 행 감사 | 전체 | 새 generation의 marker·행 수·다른 도메인 행·flag만 (도메인 전체 감사와 `--deep` 중복 감사는 전체 검증만) |
+| 원천 테이블 | 모든 원천 | 새 원천만. 모든 marker의 intent·은퇴·link는 검사 |
+| raw 파일 | 모든 `source_files` | 새 snapshot의 파일만 |
+
+이전 보고에서 `coverage`를 쓸 수 없는 이유(`scope_fallback`): `no_previous_report`(파일 없음·읽을 수 없음·1 MiB 초과),
+`malformed_report`(JSON 객체가 아님, `verified`가 true가 아님, `coverage` 없음·형식 오류), `foreign_installation`,
+`unknown_operation`(커서 뒤에 완료된 은퇴·migration·run-schema 등 알려진 종류가 아닌 operation),
+`coverage_changed`(다시 센 수가 보고와 다름: 시계가 뒤로 감, 늦게 만든 `sl:` link, quarantine, 보고 수정).
+보고에는 `scope`(`since`/`full`), 전체로 돌아간 경우 `scope_fallback`, `--since`일 때 `scoped`(전체 검사를 받은
+generation·원천·원천 파일 수), 다음 실행이 쓸 `coverage`, 단계별 `phase_seconds`가 더해진다. 나머지 키와 값은 전체
+검증과 같고, 범위 보고도 다음 `--since`의 입력이 된다.
+
+`--since`가 건너뛴 기록은 이전 보고 뒤의 손상을 다음 전체 검증까지 알리지 않는다. 보고는 새 파일로 쓴 뒤 이름을
+바꾼다. `--since`가 읽는 파일로 stdout을 리디렉션하면 읽기 전에 파일이 비어 전체 검증으로 돌아간다. 매일 `--since`,
+매주 전체 검증을 하고 설치·백업·복원 전에는 전체 검증을 한다.
 
 `db verify`, `db recover`, `db backup`, `db restore`, `db run-install`, `db migrate`도 설정된 공유 계산 예산을 사용한다. `recover`는 중단된 승격을 그 예산으로 게시하므로 승격을 실행한 것과 같은 예산 환경에서 실행한다.
 CLI는 저장소 잠금을 잡기 전에 계산 lease를 확보한다. Python 호출자는 검증·백업·복원과
