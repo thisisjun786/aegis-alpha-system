@@ -92,9 +92,13 @@ class AccountLease(AbstractContextManager["AccountLease"]):
         except FileNotFoundError:
             pass
         try:
-            return os.open(self.name, flags | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=self._directory)
+            descriptor = os.open(
+                self.name, flags | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=self._directory
+            )
         except FileExistsError:
             return None
+        os.fchmod(descriptor, 0o644)
+        return descriptor
 
     def _acquire(self) -> int:
         while True:
