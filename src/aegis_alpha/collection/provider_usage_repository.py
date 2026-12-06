@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 from sqlalchemy import Connection, Select, select
 
@@ -26,7 +26,7 @@ class ProviderUsageRepository:
         provider: str,
         coverage_start_utc: datetime,
         coverage_end_utc: datetime,
-    ) -> Select[Any]:
+    ) -> Select:
         """Canonical FMP usage read; text ORDER BY keys use PostgreSQL C collation."""
 
         return (
