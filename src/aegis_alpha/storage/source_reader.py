@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Final, assert_never, cast
 
 from aegis_alpha.storage.source_library import list_tables, source_entry
 from aegis_alpha.storage.source_library_digest import arrow_digest, sqlite_digest
-from aegis_alpha.storage.source_library_schema import connections, quoted
+from aegis_alpha.storage.source_library_schema import arrow_relation, connections, quoted
 from aegis_alpha.storage.state import get_operation
 
 if TYPE_CHECKING:
@@ -105,10 +105,11 @@ def resolve_source(workspace: Workspace, pin: SourcePin) -> dict[str, object]:
         import pyarrow as pa  # noqa: PLC0415 -- optional Arrow source format
 
         schema = pa.ipc.read_schema(pa.BufferReader(base64.b64decode(str(table["arrow_schema"]))))
-        reader = cast("duckdb.DuckDBPyConnection", conn).execute(query).to_arrow_reader(65536)
-        observed = arrow_digest(
-            pa.RecordBatchReader.from_batches(schema, (batch.cast(schema) for batch in reader))
-        )
+        relation = arrow_relation(cast("duckdb.DuckDBPyConnection", conn), query)
+        with relation.to_arrow_reader(65536) as reader:
+            observed = arrow_digest(
+                pa.RecordBatchReader.from_batches(schema, (batch.cast(schema) for batch in reader))
+            )
     if observed != (table["rows"], pin.table_digest):
         raise ValueError("source table content or row count differs from the pin")
     return {**table, "store": source["store"], "source_only": True}
@@ -248,7 +249,7 @@ def inspect_source(
             for row in cursor.fetchall()
         ]
     else:
-        values = workspace.market.execute(query, [limit]).to_arrow_table().cast(original)
+        values = arrow_relation(workspace.market, query, [limit]).to_arrow_table().cast(original)
         rows = [
             {name: _inspection_arrow(values[name][i]) for name in columns}
             for i in range(values.num_rows)

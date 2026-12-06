@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import sqlite3
+    from collections.abc import Sequence
 
     import duckdb
 
@@ -65,6 +66,19 @@ def admit(connection: sqlite3.Connection | duckdb.DuckDBPyConnection, *, create:
     if [tuple(row) for row in rows] != [(_VERSION, _CHECKSUM)]:
         raise ValueError("unsupported source-library schema/checksum")
     return True
+
+
+def arrow_relation(
+    connection: duckdb.DuckDBPyConnection, query: str, params: Sequence[object] | None = None
+) -> duckdb.DuckDBPyRelation:
+    """A relation over ``query``, whose Arrow output streams within the connection's limits.
+
+    Arrow output of an ``execute()`` result copies every row into Python memory first. A
+    relation refuses to read while its connection holds an unread ``execute()`` result,
+    such as the rest of a ``fetchone()``, so that result is finished here.
+    """
+    connection.complete()
+    return connection.sql(query) if params is None else connection.sql(query, params=params)
 
 
 def connections(workspace: Workspace) -> dict[str, sqlite3.Connection | duckdb.DuckDBPyConnection]:

@@ -747,13 +747,14 @@ def test_duckdb_exhaustion_rolls_back_as_a_budget_error(tmp_path: Path) -> None:
     connection.close()
 
 
-def test_commit_exhaustion_rolls_back_as_a_budget_error(tmp_path: Path) -> None:
-    """A COMMIT that cannot pin or allocate the index blocks it merges is a budget error.
+def test_commit_exhaustion_publishes_nothing(tmp_path: Path) -> None:
+    """A COMMIT that cannot pin or allocate the index blocks it merges publishes nothing.
 
-    DuckDB reports that exhaustion as a ``TransactionException``, not an OOM, once the
-    insert itself fit. The limits sweep upward from where the insert fails to where
-    the COMMIT succeeds, so the band between is crossed whatever its exact edges. Only
-    a v2 store still has key indexes for a COMMIT to merge.
+    Once the insert itself fit, DuckDB fails that COMMIT and invalidates the database, so
+    the connection cannot say what landed and the outcome is reported as unknown. The file
+    keeps its last committed state. The limits sweep upward from where the insert fails to
+    where the COMMIT succeeds, so the band between is crossed whatever its exact edges.
+    Only a v2 store still has key indexes for a COMMIT to merge.
     """
     path = tmp_path / "market.duckdb"
     connection = _store(path, version=2)
@@ -767,7 +768,7 @@ def test_commit_exhaustion_rolls_back_as_a_budget_error(tmp_path: Path) -> None:
     connection.execute("CHECKPOINT")
     connection.close()
     request = _request("2", parent="g1", domain="prices")
-    failures: list[ComputeResourceError] = []
+    failures: list[ComputeResourceError | PublicationOutcomeUnknownError] = []
     marker = None
     for mebibytes in range(40, 160, 8):
         # A lowered limit stays on its connection, so each larger one takes a new one.
@@ -776,24 +777,24 @@ def test_commit_exhaustion_rolls_back_as_a_budget_error(tmp_path: Path) -> None:
             marker = publish_generation_bulk(
                 connection, request, budget=ComputeBudget(Fraction(1), mebibytes * 1024 * 1024)
             )
-        except ComputeResourceError as error:
+        except (ComputeResourceError, PublicationOutcomeUnknownError) as error:
             failures.append(error)
-            # The whole transaction is gone: no marker, no row, and the head is unchanged.
-            assert connection.execute("SELECT count(*) FROM market_generations").fetchone() == (1,)
-            assert connection.execute(
-                "SELECT count(*) FROM prices WHERE generation_id='g2'"
-            ).fetchone() == (0,)
-            continue
         finally:
             connection.close()
-        break
+        if marker is not None:
+            break
+        with duckdb.connect(str(path), read_only=True) as reopened:
+            assert reopened.execute("SELECT count(*) FROM market_generations").fetchone() == (1,)
+            assert reopened.execute(
+                "SELECT count(*) FROM prices WHERE generation_id='g2'"
+            ).fetchone() == (0,)
     assert marker is not None
-    causes = [failure.__cause__ for failure in failures]
-    assert all(isinstance(cause, duckdb.Error) for cause in causes)
+    assert all(isinstance(failure.__cause__, duckdb.Error) for failure in failures)
+    assert any(isinstance(failure, ComputeResourceError) for failure in failures)
     assert any(
-        isinstance(cause, duckdb.TransactionException)
-        and str(cause).startswith("TransactionContext Error: Failed to commit")
-        for cause in causes
+        isinstance(failure, PublicationOutcomeUnknownError)
+        and isinstance(failure.__cause__, duckdb.FatalException)
+        for failure in failures
     )
     connection = duckdb.connect(str(path))
     assert market.verify_generation(connection, "g2") == marker
