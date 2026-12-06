@@ -3501,3 +3501,5 @@ checksum은 테스트에 기록된 값으로 고정된다.
 | DV-636 | 유지보수 보고의 `outcome_classes`는 sec·fred·qveris마다 같은 키 `failed`·`empty`·`transient`로 그 단계의 수를 싣는다 | `tests/application/test_maintain.py::test_the_report_counts_failed_empty_and_transient_per_us_provider` | 구현 |
 | DV-637 | 유지보수 보고의 `outcome_classes`는 dart에도 같은 키로 그 단계의 수를 싣는다 | `tests/application/test_maintain.py::test_the_report_counts_failed_empty_and_transient_for_dart` | 구현 |
 | DV-638 | 다음 part의 세션에서 ex-date를 얻은 `norgate.dividends@1` 행은 자기 원천을 유지하고 이웃 원천의 `sl:` 연결과 행 해시를 `evidence_source` 플래그로 남기며, 두 연결 시각 중 늦은 쪽을 수집 시각으로 쓴다. 한 part 안의 배당은 그 플래그가 없다 | `tests/storage/test_us_actions.py::test_norgate_dividend_ex_date_from_another_part_records_both_sources` | 구현 |
+| DV-639 | `aas db verify --since`는 이전 보고가 끝낸 기록의 행·원천 테이블·raw 파일을 다시 검사하지 않고(이 경계는 전체 검증만 잡는다) 새 generation·원천은 전체 검증과 같이 검사한다 | `tests/storage/test_verify_scope.py::test_boundary_scoped_verify_does_not_recheck_records_it_proved_old` | 구현 |
+| DV-640 | 이전 보고를 쓸 수 없거나 수가 다시 세어 맞지 않으면 `--since`는 전체 검증을 하고 이유를 `scope_fallback`에 적는다 | `tests/storage/test_verify_scope.py::test_an_unusable_previous_report_runs_the_full_verification` | 구현 |

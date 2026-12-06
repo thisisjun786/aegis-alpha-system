@@ -19,7 +19,11 @@ from aegis_alpha.storage.input_pins import (
 )
 from aegis_alpha.storage.market import generation_chain
 from aegis_alpha.storage.market_inputs import verify_sealed_publication
-from aegis_alpha.storage.market_integrity import audit_market, check_core_names
+from aegis_alpha.storage.market_integrity import (
+    audit_generations,
+    audit_market,
+    check_core_names,
+)
 from aegis_alpha.storage.membership_pins import (
     IdentityPin,
     UniversePin,
@@ -29,10 +33,12 @@ from aegis_alpha.storage.raw import verify_raw
 from aegis_alpha.storage.run_schema import inspect_run_schema
 from aegis_alpha.storage.strategies import verify_strategy_content
 from aegis_alpha.storage.strategy_import import verify_strategy_imports
+from aegis_alpha.storage.verify_scope import phase, scope_bytes
 
 if TYPE_CHECKING:
     import sqlite3
 
+    from aegis_alpha.storage.verify_scope import Scope
     from aegis_alpha.storage.workspace import Workspace
 
 
@@ -153,8 +159,19 @@ def _verify_runs(workspace: Workspace, budget: ComputeBudget) -> list[str]:
     ]
 
 
+def _chain_ids(workspace: Workspace, generation: str) -> set[str]:
+    return {
+        str(marker["generation_id"]) for marker in generation_chain(workspace.market, generation)
+    }
+
+
 def verify_publications(
-    workspace: Workspace, *, budget: ComputeBudget | None = None, deep: bool = False
+    workspace: Workspace,
+    *,
+    budget: ComputeBudget | None = None,
+    deep: bool = False,
+    scope: Scope | None = None,
+    phase_seconds: dict[str, float] | None = None,
 ) -> tuple[list[sqlite3.Row], ComputeBudget]:
     """Verify every committed publication's rows against its evidence, then audit the market.
 
@@ -165,6 +182,10 @@ def verify_publications(
     delta, not only the leaf's, and audits duplicate keys. Returns the
     committed catalog rows and the budget that still holds them, for a caller that goes
     on verifying with both.
+
+    With a ``scope`` every leaf chain is still walked, so coverage is proven as before, but
+    only a chain holding a generation of the scope is verified by its owner, and the market
+    audit covers those generations alone (see ``audit_generations``).
     """
     # Before anything else: every core market name resolves to the stored table.
     check_core_names(workspace.market)
@@ -192,28 +213,37 @@ def verify_publications(
         verify_promotion,
     )
 
-    for generation in sorted(committed - parents):
-        # A promoted chain is evidenced by its spec, manifest and flags, not an import document.
-        if is_promoted(workspace, generation):
-            verify_promotion(workspace, generation, budget=held, deep=deep)
-        else:
-            verify_sealed_publication(workspace, generation, budget=held)
-        covered.update(
-            str(marker["generation_id"])
-            for marker in generation_chain(workspace.market, generation)
-        )
+    with phase(phase_seconds, "publications"):
+        for generation in sorted(committed - parents):
+            if scope is None or not scope.generations.isdisjoint(_chain_ids(workspace, generation)):
+                # A promoted chain is evidenced by its spec, manifest and flags, not an
+                # import document.
+                if is_promoted(workspace, generation):
+                    verify_promotion(workspace, generation, budget=held, deep=deep)
+                else:
+                    verify_sealed_publication(workspace, generation, budget=held)
+            covered.update(_chain_ids(workspace, generation))
     if covered != committed:
         raise ValueError("committed publications are not covered by verified leaf chains")
     # The rows themselves, beyond what each chain's links and digests say: the core
     # catalog's shape, every domain's per-generation counts against the markers both
     # ways and every flag's reference; deep adds domain-wide duplicate keys. It passes or
     # raises, so the report keeps its shape.
-    audit_market(workspace.market, budget, deep=deep)
+    with phase(phase_seconds, "market_audit"):
+        if scope is None:
+            audit_market(workspace.market, budget, deep=deep)
+        else:
+            audit_generations(workspace.market, budget, scope.generations)
     return versions, held
 
 
-def verify_workspace(  # noqa: C901 -- full cross-store verification boundary
-    workspace: Workspace, *, budget: ComputeBudget | None = None, deep: bool = False
+def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verification boundary
+    workspace: Workspace,
+    *,
+    budget: ComputeBudget | None = None,
+    deep: bool = False,
+    scope: Scope | None = None,
+    phase_seconds: dict[str, float] | None = None,
 ) -> dict[str, object]:
     """Verify under a caller-owned allocation, retaining the serial default when omitted.
 
@@ -223,113 +253,141 @@ def verify_workspace(  # noqa: C901 -- full cross-store verification boundary
     else is checked the same way in both modes, and the report has the same shape.
     Both modes audit every market row's generation, domain and count and every quality
     flag's reference; ``deep`` also refuses a revision or flag key stored twice.
+
+    ``scope`` (from ``verify_scope``) narrows the checks of records a previous
+    verification covered: no SQLite integrity pass, the publications, market rows, source
+    tables and raw files of the scope only. Everything without an operation record is
+    checked in full, and the report is the same as a full one. ``phase_seconds``, when
+    given, receives each phase's wall time; neither enters the report.
     """
     # Before anything else, the SQLite and membership checks included: every core market
     # name resolves to the stored table.
-    check_core_names(workspace.market)
+    with phase(phase_seconds, "core_names"):
+        check_core_names(workspace.market)
     budget = budget or ComputeBudget(Fraction(1), 512 * 1024 * 1024)
+    if scope is not None:
+        budget = replace(budget, reserved_bytes=budget.reserved_bytes + scope_bytes(scope))
     # Every step below charges against the same non-DuckDB allowance. DuckDB's own
     # share is bounded separately by the connection limit derived from this budget.
     allowance = budget.available_bytes
     if workspace.strategies is None:
         raise ValueError("strategy store is required for complete verification")
-    for connection in (workspace.state, workspace.strategies):
-        if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise ValueError("SQLite integrity check failed")
-        if connection.execute("PRAGMA foreign_key_check").fetchall():
-            raise ValueError("SQLite foreign key check failed")
+    if scope is None:
+        with phase(phase_seconds, "sqlite_integrity"):
+            for connection in (workspace.state, workspace.strategies):
+                if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise ValueError("SQLite integrity check failed")
+                if connection.execute("PRAGMA foreign_key_check").fetchall():
+                    raise ValueError("SQLite foreign key check failed")
     # Bound variable-width header enumeration before handing each exact pin to
     # the shared aggregate/content verifier. A root alone cannot exceed 1 MiB.
-    for sql in (
-        "SELECT EXISTS(SELECT 1 FROM identity_snapshots WHERE length(CAST(snapshot_id AS BLOB))>?)",
-        (
-            "SELECT EXISTS(SELECT 1 FROM universe_versions "
-            "WHERE length(CAST(universe_id AS BLOB))+length(CAST(version AS BLOB))>?)"
-        ),
-    ):
-        if workspace.state.execute(sql, (1024 * 1024,)).fetchone()[0]:
-            raise ValueError("membership root exceeds document byte limit")
-    _verify_membership(workspace, allowance)
-    versions, held = verify_publications(workspace, budget=budget, deep=deep)
-    for source in workspace.state.execute(
-        "SELECT relative_path,byte_hash,size_bytes FROM source_files"
-    ):
-        verify_raw(
-            workspace.paths.raw, source["relative_path"], source["byte_hash"], source["size_bytes"]
+    with phase(phase_seconds, "membership"):
+        for sql in (
+            (
+                "SELECT EXISTS(SELECT 1 FROM identity_snapshots "
+                "WHERE length(CAST(snapshot_id AS BLOB))>?)"
+            ),
+            (
+                "SELECT EXISTS(SELECT 1 FROM universe_versions "
+                "WHERE length(CAST(universe_id AS BLOB))+length(CAST(version AS BLOB))>?)"
+            ),
+        ):
+            if workspace.state.execute(sql, (1024 * 1024,)).fetchone()[0]:
+                raise ValueError("membership root exceeds document byte limit")
+        _verify_membership(workspace, allowance)
+    versions, held = verify_publications(
+        workspace, budget=budget, deep=deep, scope=scope, phase_seconds=phase_seconds
+    )
+    with phase(phase_seconds, "raw"):
+        for source in workspace.state.execute(
+            "SELECT snapshot_id,relative_path,byte_hash,size_bytes FROM source_files"
+        ):
+            if scope is None or source["snapshot_id"] in scope.snapshots:
+                verify_raw(
+                    workspace.paths.raw,
+                    source["relative_path"],
+                    source["byte_hash"],
+                    source["size_bytes"],
+                )
+    with phase(phase_seconds, "strategies"):
+        # This list stays live while every strategy is verified, so charge it first.
+        # Held only while the strategies below are verified, then released.
+        _admit_retained(
+            workspace.strategies.execute(
+                "SELECT count(*)*2048 + coalesce(sum(32*(length(CAST(strategy_id AS BLOB))+"
+                "length(CAST(version AS BLOB))+length(CAST(raw_sha256 AS BLOB)))),0) "
+                "FROM strategy_versions"
+            ).fetchone(),
+            held.available_bytes,
+            "strategy catalog exceeds materialization budget",
         )
-    # This list stays live while every strategy is verified, so charge it first.
-    # Held only while the strategies below are verified, then released.
-    _admit_retained(
-        workspace.strategies.execute(
-            "SELECT count(*)*2048 + coalesce(sum(32*(length(CAST(strategy_id AS BLOB))+"
-            "length(CAST(version AS BLOB))+length(CAST(raw_sha256 AS BLOB)))),0) "
-            "FROM strategy_versions"
-        ).fetchone(),
-        held.available_bytes,
-        "strategy catalog exceeds materialization budget",
-    )
-    # Content verification fetches one stored bundle and its contract at a time, so
-    # charge the largest of those before any of them is read.
-    _admit_document(
-        workspace.strategies.execute(
-            "SELECT coalesce(max(2048 + 32*(length(CAST(raw_bundle AS BLOB))+"
-            "length(CAST(contract_json AS BLOB)))),0) FROM strategy_versions"
-        ).fetchone(),
-        held.available_bytes,
-        "strategy payload exceeds materialization budget",
-    )
-    strategies = workspace.strategies.execute(
-        "SELECT strategy_id,version,raw_sha256 FROM strategy_versions"
-    ).fetchall()
-    strategy_versions = len(strategies)
-    for strategy in strategies:
-        verify_strategy_content(workspace.strategies, *strategy)
-    # Only the count is needed from here on, so this charge is released.
-    del strategies
-    verify_strategy_imports(workspace)
-    from aegis_alpha.storage.strategy_registry import verify_registry  # noqa: PLC0415
+        # Content verification fetches one stored bundle and its contract at a time, so
+        # charge the largest of those before any of them is read.
+        _admit_document(
+            workspace.strategies.execute(
+                "SELECT coalesce(max(2048 + 32*(length(CAST(raw_bundle AS BLOB))+"
+                "length(CAST(contract_json AS BLOB)))),0) FROM strategy_versions"
+            ).fetchone(),
+            held.available_bytes,
+            "strategy payload exceeds materialization budget",
+        )
+        strategies = workspace.strategies.execute(
+            "SELECT strategy_id,version,raw_sha256 FROM strategy_versions"
+        ).fetchall()
+        strategy_versions = len(strategies)
+        for strategy in strategies:
+            verify_strategy_content(workspace.strategies, *strategy)
+        # Only the count is needed from here on, so this charge is released.
+        del strategies
+        verify_strategy_imports(workspace)
+        from aegis_alpha.storage.strategy_registry import verify_registry  # noqa: PLC0415
 
-    registry = verify_registry(workspace)
-    # read_convention decodes and re-canonicalizes one whole document at a time.
-    _admit_document(
-        workspace.state.execute(
-            "SELECT coalesce(max(2048 + 128*length(CAST(payload AS BLOB))),0) FROM conventions"
-        ).fetchone(),
-        held.available_bytes,
-        "convention document exceeds materialization budget",
-    )
-    for convention in workspace.state.execute(
-        "SELECT kind,convention_id,version,content_hash FROM conventions"
-    ):
-        read_convention(workspace.state, ConventionPin(*convention))
-    _verify_input_documents(workspace, held)
-    _verify_artifacts(workspace)
-    unfinished_runs = _verify_runs(workspace, held)
-    pending = workspace.state.execute(
-        "SELECT count(*) FROM storage_operations WHERE phase='PREPARED'"
-    ).fetchone()[0]
-    # market_generations is DuckDB, so the SQLite length(CAST(... AS BLOB)) form
-    # does not apply; encode() gives the byte width of each identifier.
-    generations = _admit_retained(
-        workspace.market.execute(
-            "SELECT count(*)*2048 + "
-            "coalesce(sum(32*coalesce(octet_length(encode(generation_id)),0)),0) "
-            "FROM market_generations"
-        ).fetchone(),
-        held.available_bytes,
-        "market generation catalog exceeds materialization budget",
-    )
-    untracked = workspace.market.execute("SELECT generation_id FROM market_generations").fetchall()
-    # This list is still live while sources are verified below, so reserve it too.
-    held = replace(held, reserved_bytes=held.reserved_bytes + generations)
-    visible = {row["generation_id"] for row in versions}
-    report: dict[str, object] = {
-        "verified": True,
-        "dataset_versions": len(versions),
-        "strategy_versions": strategy_versions,
-        "pending_operations": pending,
-        "orphan_generations": [row[0] for row in untracked if row[0] not in visible],
-    }
+        registry = verify_registry(workspace)
+    with phase(phase_seconds, "documents"):
+        # read_convention decodes and re-canonicalizes one whole document at a time.
+        _admit_document(
+            workspace.state.execute(
+                "SELECT coalesce(max(2048 + 128*length(CAST(payload AS BLOB))),0) FROM conventions"
+            ).fetchone(),
+            held.available_bytes,
+            "convention document exceeds materialization budget",
+        )
+        for convention in workspace.state.execute(
+            "SELECT kind,convention_id,version,content_hash FROM conventions"
+        ):
+            read_convention(workspace.state, ConventionPin(*convention))
+        _verify_input_documents(workspace, held)
+    with phase(phase_seconds, "runs"):
+        _verify_artifacts(workspace)
+        unfinished_runs = _verify_runs(workspace, held)
+    with phase(phase_seconds, "catalog"):
+        pending = workspace.state.execute(
+            "SELECT count(*) FROM storage_operations WHERE phase='PREPARED'"
+        ).fetchone()[0]
+        # market_generations is DuckDB, so the SQLite length(CAST(... AS BLOB)) form
+        # does not apply; encode() gives the byte width of each identifier.
+        generations = _admit_retained(
+            workspace.market.execute(
+                "SELECT count(*)*2048 + "
+                "coalesce(sum(32*coalesce(octet_length(encode(generation_id)),0)),0) "
+                "FROM market_generations"
+            ).fetchone(),
+            held.available_bytes,
+            "market generation catalog exceeds materialization budget",
+        )
+        untracked = workspace.market.execute(
+            "SELECT generation_id FROM market_generations"
+        ).fetchall()
+        # This list is still live while sources are verified below, so reserve it too.
+        held = replace(held, reserved_bytes=held.reserved_bytes + generations)
+        visible = {row["generation_id"] for row in versions}
+        report: dict[str, object] = {
+            "verified": True,
+            "dataset_versions": len(versions),
+            "strategy_versions": strategy_versions,
+            "pending_operations": pending,
+            "orphan_generations": [row[0] for row in untracked if row[0] not in visible],
+        }
     if unfinished_runs:
         report["unfinished_runs"] = unfinished_runs
     # The count appears once the registry add-on exists, so other reports keep their shape.
@@ -339,7 +397,13 @@ def verify_workspace(  # noqa: C901 -- full cross-store verification boundary
 
     # The catalog and generation lists are still held, so source verification is
     # admitted against what is left rather than the whole allowance.
-    sources = verify_sources(workspace, budget=held, deep=deep)
+    with phase(phase_seconds, "sources"):
+        sources = verify_sources(
+            workspace,
+            budget=held,
+            deep=deep,
+            only=None if scope is None else scope.sources,
+        )
     if sources is not None:
         report["source_library"] = sources
     return report
