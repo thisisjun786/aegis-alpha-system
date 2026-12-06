@@ -219,6 +219,9 @@ def _after_report(case: str, home: Path, report: dict[str, object]) -> str | Non
             {**report, "coverage": {**coverage, "installation_id": "f" * 32}}
         ),
         "edited_count": json.dumps({**report, "coverage": {**coverage, "generations": 1}}),
+        "oversized_cursor": json.dumps(
+            {**report, "coverage": {**coverage, "checked_through_us": 2**63}}
+        ),
     }
     if case in texts:
         return texts[case]
@@ -251,6 +254,7 @@ FALLBACKS = {
     "unverified": "malformed_report",
     "other_installation": "foreign_installation",
     "edited_count": "coverage_changed",
+    "oversized_cursor": "malformed_report",
     "unknown_operation": "unknown_operation",
     "clock_stepped_back": "coverage_changed",
 }

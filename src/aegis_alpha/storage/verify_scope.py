@@ -44,6 +44,8 @@ if TYPE_CHECKING:
 COVERAGE_FORMAT = "aas-verify-coverage-v1"
 _MAX_REPORT_BYTES = 1024 * 1024
 _BATCH = 1024
+# What SQLite can bind; a larger number in a report is not a count or a time.
+_MAX_INTEGER = 2**63 - 1
 _COUNTS = ("operations", "generations", "sources", "source_files")
 
 
@@ -121,11 +123,15 @@ def _marks(kinds: tuple[str, ...]) -> str:
     return ",".join("?" * len(kinds))
 
 
-def _old_generation(kinds: tuple[str, ...]) -> str:
-    """SQL, over ``dataset_versions v``, for a generation a completed operation evidenced."""
+def _old_generations(kinds: tuple[str, ...]) -> str:
+    """A CTE ``old(generation_id)``: the generations a completed operation evidenced.
+
+    Materialized once, so each lookup is an index probe; ``storage_operations`` has no
+    index on ``target_id`` and a correlated search would scan it for every generation.
+    """
     return (
-        "EXISTS (SELECT 1 FROM storage_operations o WHERE o.target_id=v.generation_id "  # noqa: S608 -- code-owned SQL
-        f"AND o.kind IN ({_marks(kinds)}) AND o.phase='COMPLETED' AND o.completed_at_us<=?)"
+        "old(generation_id) AS MATERIALIZED (SELECT DISTINCT target_id FROM storage_operations "  # noqa: S608 -- code-owned SQL
+        f"WHERE kind IN ({_marks(kinds)}) AND phase='COMPLETED' AND completed_at_us<=?)"
     )
 
 
@@ -149,11 +155,6 @@ def _snapshots(
     is the ``sl:`` link of an old source marker.
     """
     kinds, _ = _kinds()
-    cited = (
-        "EXISTS (SELECT 1 FROM dataset_sources d JOIN dataset_versions v "
-        "ON v.dataset_id=d.dataset_id AND v.version=d.version "
-        "WHERE d.source_snapshot_id=s.snapshot_id AND v.status='committed' AND "
-    )
     stores = list(schema.connections(workspace).values()) if schema.ensure(workspace) else []
 
     def marked_old(source_id: str) -> bool:
@@ -169,22 +170,17 @@ def _snapshots(
     new: set[str] = set()
     for snapshot_id, count, cited_old, cited_new in _stream(
         workspace.state.execute(
-            # A link is judged by its marker below, so its citations are never searched.
-            "SELECT s.snapshot_id, (SELECT count(*) FROM source_files f "  # noqa: S608 -- code-owned SQL
-            "WHERE f.snapshot_id=s.snapshot_id), "
-            f"CASE WHEN substr(s.snapshot_id,1,?)=? THEN 0 ELSE {cited}{_old_generation(kinds)}) "
-            f"END, CASE WHEN substr(s.snapshot_id,1,?)=? THEN 0 ELSE {cited}NOT "
-            f"{_old_generation(kinds)}) END FROM source_snapshots s",
-            (
-                len(LINK_PREFIX),
-                LINK_PREFIX,
-                *kinds,
-                cursor,
-                len(LINK_PREFIX),
-                LINK_PREFIX,
-                *kinds,
-                cursor,
-            ),
+            f"WITH {_old_generations(kinds)}, cited(snapshot_id, old, new) AS MATERIALIZED ("  # noqa: S608 -- code-owned SQL
+            "SELECT d.source_snapshot_id, "
+            "sum(v.generation_id IN (SELECT generation_id FROM old)), "
+            "sum(v.generation_id NOT IN (SELECT generation_id FROM old)) "
+            "FROM dataset_sources d JOIN dataset_versions v "
+            "ON v.dataset_id=d.dataset_id AND v.version=d.version "
+            "WHERE v.status='committed' GROUP BY d.source_snapshot_id) "
+            "SELECT s.snapshot_id, (SELECT count(*) FROM source_files f "
+            "WHERE f.snapshot_id=s.snapshot_id), coalesce(c.old,0), coalesce(c.new,0) "
+            "FROM source_snapshots s LEFT JOIN cited c ON c.snapshot_id=s.snapshot_id",
+            (*kinds, cursor),
         )
     ):
         name = str(snapshot_id)
@@ -237,8 +233,9 @@ def _classify(  # noqa: C901 -- one read transaction over every old-record count
         new_generations: set[str] = set()
         for generation_id, old in _stream(
             state.execute(
-                f"SELECT v.generation_id, {_old_generation(kinds)} FROM dataset_versions v "  # noqa: S608 -- code-owned SQL
-                "WHERE v.status='committed'",
+                f"WITH {_old_generations(kinds)} SELECT v.generation_id, "  # noqa: S608 -- code-owned SQL
+                "v.generation_id IN (SELECT generation_id FROM old) "
+                "FROM dataset_versions v WHERE v.status='committed'",
                 (*kinds, cursor),
             )
         ):
@@ -296,7 +293,7 @@ def _previous(workspace: Workspace, path: Path) -> Coverage | str:
         or any(
             isinstance(claimed.get(name), bool)
             or not isinstance(claimed.get(name), int)
-            or claimed[name] < 0
+            or not 0 <= claimed[name] <= _MAX_INTEGER
             for name in ("checked_through_us", *_COUNTS)
         )
     ):
