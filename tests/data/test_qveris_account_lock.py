@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import selectors
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -127,3 +129,16 @@ def test_planted_symlink_at_the_lease_is_refused(tmp_path: Path) -> None:
         lease.unlink()
     assert not target.exists()
     assert not (tmp_path / "first").exists()
+
+
+def test_a_lease_left_by_a_restrictive_umask_stays_readable_to_other_users(
+    tmp_path: Path,
+) -> None:
+    account = hashlib.sha256(str(tmp_path).encode()).hexdigest()
+    lease = Path("/tmp") / f"aas-qveris-{hashlib.sha256(account.encode()).hexdigest()}.lock"  # noqa: S108 -- the lease path is the contract
+    previous = os.umask(0o077)
+    try:
+        with QverisStore(tmp_path / "first", account):
+            assert lease.stat().st_mode & stat.S_IROTH
+    finally:
+        os.umask(previous)
