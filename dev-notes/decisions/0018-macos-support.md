@@ -59,9 +59,11 @@ macOS에서는 열린 디렉터리 기술자에 `fstatfs`(`statfs` 계열)를 �
 
 ### 내구성
 
-macOS에서 일반 `fsync`는 드라이브 쓰기 캐시 플러시를 보장하지 않는다. 후속 구현에서 macOS
-파일·디렉터리 플러시는 `F_FULLFSYNC`를 사용하고, SQLite 쓰기 연결에는
-`PRAGMA fullfsync=ON`과 `PRAGMA checkpoint_fullfsync=ON`을 적용한다.
+macOS에서 일반 `fsync`는 드라이브 쓰기 캐시 플러시를 보장하지 않는다. 파일·디렉터리 플러시는
+모두 `src/aegis_alpha/durability.py`의 `fsync`를 거친다. macOS에서는 `F_FULLFSYNC`를 쓰고,
+파일시스템이 `F_FULLFSYNC`를 지원하지 않는다고 답할 때(`ENOTSUP`)만 일반 `fsync`로 대신한다.
+그 밖의 오류는 그대로 올린다. Linux는 일반 `fsync`를 그대로 쓴다. SQLite 쓰기 연결(백업과 압축의
+대상 연결 포함)에는 `PRAGMA fullfsync=ON`과 `PRAGMA checkpoint_fullfsync=ON`을 적용한다.
 
 ### 열린 파일 기술자 읽기
 
@@ -104,8 +106,8 @@ accepted는 설계 채택을 뜻하며 전체 구현 완료나 대기 호스트 
 
 | 구분 | 항목 |
 | --- | --- |
-| 현재 구현 | 계산 예산 macOS 백엔드, Qveris 파일 `flock` 계정 잠금, `fstatfs` `MNT_LOCAL` 로컬 파일시스템 검사와 대소문자 비구분 APFS 수용, 검증 스크립트·도구 이식과 세션 기반 자손 누수 검사 |
-| 후속 구현 | macOS 내구성(`F_FULLFSYNC`, SQLite `PRAGMA fullfsync`/`checkpoint_fullfsync`), `/dev/fd/N` 열린 파일 기술자 읽기, GitHub-hosted `macos-15`(arm64) 비-DB CI lane 추가 |
+| 현재 구현 | 계산 예산 macOS 백엔드, Qveris 파일 `flock` 계정 잠금, `fstatfs` `MNT_LOCAL` 로컬 파일시스템 검사와 대소문자 비구분 APFS 수용, 검증 스크립트·도구 이식과 세션 기반 자손 누수 검사, macOS 내구성(`F_FULLFSYNC`, SQLite `PRAGMA fullfsync`/`checkpoint_fullfsync`) |
+| 후속 구현 | `/dev/fd/N` 열린 파일 기술자 읽기, GitHub-hosted `macos-15`(arm64) 비-DB CI lane 추가 |
 
 실제 운영 데이터 복구, 공급자 키 배치, 비공개 전략 저장소 이전과 Intel macOS 지원은 이
 결정의 범위 밖이다.

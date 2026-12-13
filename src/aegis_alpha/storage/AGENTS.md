@@ -11,8 +11,9 @@ contract. This is a new embedded implementation, not a port of retired SQLite.
   then catalog completion. No provider retry follows from a missing state receipt.
 - Files live outside Git checkouts. Admit private directories and regular files,
   reject aliases and foreign store identities, and acquire external file locks.
-- SQLite readers are query-only. Writers enable FK/WAL/FULL. Check schema checksums
-  and reject unknown versions instead of implicitly adopting or upgrading files.
+- SQLite readers are query-only. Writers enable FK/WAL/FULL and, through
+  `sqlite.flush_through_drive_cache`, fullfsync/checkpoint_fullfsync. Check schema
+  checksums and reject unknown versions instead of implicitly adopting or upgrading files.
 - State and market carry a core schema version (`migration.CORE_VERSION`). Each store
   records one `schema_migrations` row per applied version from 1 up, the checksum of
   that version's DDL text, and `store_info` and the installation receipt name the last.
