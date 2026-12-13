@@ -35,7 +35,7 @@ cleanup() {
   local rc=$? pid
   trap - EXIT INT TERM
   for pid in ${active_pids[@]+"${active_pids[@]}"}; do
-    # timeout owns its process group. Fall back to its PID if it has not exec'd.
+    # verify_timeout owns its process group. Fall back to its PID if it has not exec'd.
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
   done
   for pid in ${active_pids[@]+"${active_pids[@]}"}; do
@@ -55,7 +55,7 @@ lane() { # name budget cmd...
   local start end rc=0
   start=$(date +%s)
   echo "lane-start ${name}"
-  timeout -k 15 "$budget" "$@" &
+  verify_timeout 15 "$budget" "$@" &
   active_pids=("$!")
   wait "${active_pids[0]}" || rc=$?
   active_pids=()
@@ -70,7 +70,7 @@ lane_bg() { # name budget logfile cmd...
   echo "lane-start ${name}"
   date +%s > "${log}.start"
   # The callsite's & owns the tracked job; never background again inside here.
-  exec timeout -k 15 "${budget}" "$@" >"${log}" 2>&1
+  verify_timeout 15 "${budget}" "$@" >"${log}" 2>&1
 }
 
 finish_bg() { # name logfile pid

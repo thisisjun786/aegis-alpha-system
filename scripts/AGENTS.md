@@ -9,7 +9,7 @@ The verification scripts run on Linux x86-64 and Apple Silicon macOS ([decision 
 | Entry point | Current behavior |
 |---|---|
 | `verify` | Full local Python regression: style, types, database-free tests (unsharded), PostgreSQL tests, package build/install smoke; the test lane budget is twice its measured serial duration |
-| `verify-lib.sh` | Shared locked preparation, validated prepared tokens, owned process handling and synthetic CLI smoke oracle |
+| `verify-lib.sh` | Shared locked preparation, validated prepared tokens, owned process handling (`verify_run`, `verify_stop_child`, the portable `verify_timeout` budget) and synthetic CLI smoke oracle |
 | `verify-lane-style` | Combined format/lint; standalone setup installs locked development tools only |
 | `verify-lane-format` / `verify-lane-lint` | Standalone ruff checks |
 | `verify-lane-types` | ty over `src`, `tests`, the CI Python entry points and the installed-scenario driver |

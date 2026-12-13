@@ -112,6 +112,42 @@ verify_run() {
   return "$rc"
 }
 
+# Portable `timeout -k GRACE LIMIT CMD...` (macOS has no timeout(1)). It replaces the
+# calling shell, so call it as the last command of a subshell or background job; the
+# caller's PID then leads the command's process group, as timeout(1) does. On expiry it
+# sends TERM to the group, KILL after GRACE seconds, and exits 124. A signal it receives
+# goes to the group; otherwise it exits with the command's status.
+verify_timeout() {
+  exec perl -MPOSIX -e '
+    my ($grace, $limit, @command) = @ARGV;
+    die "verify_timeout: usage: GRACE LIMIT CMD...\n"
+      unless @command && "$grace $limit" =~ /\A[0-9]+ [1-9][0-9]*\z/;
+    setpgrp(0, 0);
+    my $child = fork() // die "verify_timeout: fork: $!\n";
+    if (!$child) {
+      exec { $command[0] } @command
+        or do { print STDERR "$command[0]: $!\n"; POSIX::_exit($!{ENOENT} ? 127 : 126) };
+    }
+    sub group { local $SIG{$_[0]} = "IGNORE"; kill $_[0], -$$ or kill $_[0], $child }
+    my $expired = 0;
+    $SIG{ALRM} = sub {
+      if ($expired++ || !$grace) { group("KILL") } else { group("TERM"); alarm $grace }
+    };
+    $SIG{$_} = \&group for qw(TERM INT HUP QUIT);
+    alarm $limit;
+    waitpid $child, 0;
+    my $status = $?;
+    alarm 0;
+    exit 124 if $expired;
+    if (my $signal = $status & 127) {
+      $SIG{$_} = "DEFAULT" for qw(TERM INT HUP QUIT);
+      kill $signal, $$;
+      exit 128 + $signal;
+    }
+    exit $status >> 8;
+  ' "$@"
+}
+
 verify_stop_child() {
   if [[ -n "${AAS_VERIFY_CHILD_PID:-}" ]]; then
     local grace_seconds=5 deadline

@@ -72,7 +72,7 @@ Linux의 `/proc/self/fd/N` 경로 대신 macOS에서는 `/dev/fd/N`으로 열린
 
 ### 검증 스크립트와 도구 이식
 
-`scripts/verify*`는 macOS 기본 bash 3.2, `flock(1)`·`setsid(1)` 부재, BSD `sha256sum`
+`scripts/verify*`는 macOS 기본 bash 3.2, `flock(1)`·`setsid(1)`·`timeout(1)` 부재, BSD `sha256sum`
 차이를 수용하고 플랫폼별 도구 아카이브를 선택한다. 도구 버전과 체크섬 pin은 각 검증
 스크립트와 lock 파일이 소유하며 이 문서에 복제하지 않는다.
 

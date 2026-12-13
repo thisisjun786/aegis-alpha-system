@@ -15,9 +15,9 @@ cleanup() {
   trap - EXIT INT TERM
   verify_stop_child
   if [[ -n "$provisioned_container" ]]; then
-    found="$(timeout -k 2 10 docker container inspect --format "{{index .Config.Labels \"$label\"}}" "$provisioned_container" 2>/dev/null)" || found=""
+    found="$(verify_timeout 2 10 docker container inspect --format "{{index .Config.Labels \"$label\"}}" "$provisioned_container" 2>/dev/null)" || found=""
     if [[ "$found" == "$provisioned_container" ]]; then
-      if ! timeout -k 2 10 docker container rm --force --volumes "$provisioned_container" >/dev/null; then
+      if ! (verify_timeout 2 10 docker container rm --force --volumes "$provisioned_container") >/dev/null; then
         echo "verify: database container cleanup failed: $provisioned_container" >&2
         (( rc != 0 )) || rc=1
       fi
