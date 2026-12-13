@@ -6,6 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from aegis_alpha import durability
 from aegis_alpha.data.contracts import SourceSnapshot
 from aegis_alpha.data.serialization import canonical_json_bytes
 
@@ -80,7 +81,7 @@ class ContentAddressedRawStore:
             with os.fdopen(file_descriptor, "wb") as temporary_file:
                 temporary_file.write(content)
                 temporary_file.flush()
-                os.fsync(temporary_file.fileno())
+                durability.fsync(temporary_file.fileno())
             temporary_path.chmod(0o444)
             try:
                 os.link(temporary_path, destination)
@@ -94,6 +95,6 @@ class ContentAddressedRawStore:
         if published:
             directory_descriptor = os.open(destination.parent, os.O_RDONLY)
             try:
-                os.fsync(directory_descriptor)
+                durability.fsync(directory_descriptor)
             finally:
                 os.close(directory_descriptor)

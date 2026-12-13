@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from aegis_alpha import durability
 from aegis_alpha.collection.records import CollectionMode
 from aegis_alpha.data.fmp_collector import (
     FmpCollector,
@@ -413,7 +414,7 @@ def _replace_history_index_pointer(collector: FmpCollector, path: Path, payload:
             with os.fdopen(descriptor, "wb") as stream:
                 stream.write(merged)
                 stream.flush()
-                os.fsync(stream.fileno())
+                durability.fsync(stream.fileno())
             temporary.replace(path)
         except BaseException:
             temporary.unlink(missing_ok=True)

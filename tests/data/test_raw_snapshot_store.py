@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from aegis_alpha import durability
 from aegis_alpha.data.contracts import SourceSnapshot, ValidationStatus
 from aegis_alpha.data.raw_store import ContentAddressedRawStore
 
@@ -102,7 +102,7 @@ def test_interrupted_write_does_not_publish_final_or_temporary_file(
     def fail_fsync(_file_descriptor: int) -> None:
         raise OSError("simulated fsync failure")
 
-    monkeypatch.setattr(os, "fsync", fail_fsync)
+    monkeypatch.setattr(durability, "fsync", fail_fsync)
 
     with pytest.raises(OSError, match="simulated fsync failure"):
         store.capture(

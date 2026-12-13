@@ -7,6 +7,7 @@ import argparse
 import time
 from pathlib import Path
 
+from aegis_alpha import durability
 from aegis_alpha.application.storage_cli import home_option
 
 
@@ -111,7 +112,7 @@ def _new_files(files: list[tuple[Path, bytes]]) -> None:
             with os.fdopen(handle, "wb") as stream:
                 stream.write(raw)
                 stream.flush()
-                os.fsync(stream.fileno())
+                durability.fsync(stream.fileno())
         for temporary, path in staged:
             os.link(temporary, path)  # refuses an existing path; nothing is replaced
             linked.append(path)

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TypedDict
 from uuid import uuid4
 
+from aegis_alpha import durability
 from aegis_alpha.application.data_config import _pairs
 from aegis_alpha.data.descriptor_tree import DescriptorTree
 from aegis_alpha.storage.checkout import require_outside_checkout
@@ -82,7 +83,7 @@ def publish(tree: DescriptorTree, name: str, record: Mapping[str, object]) -> No
         with tree.binary_writer(temporary, exclusive=True) as handle:
             handle.write(payload)
             handle.flush()
-            os.fsync(handle.fileno())
+            durability.fsync(handle.fileno())
         os.link(
             temporary,
             name,

@@ -15,6 +15,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import cast
 
+from aegis_alpha import durability
 from aegis_alpha.application.backtest_prepare import (
     PrepareRequest,
     parse_prepare_request,
@@ -99,7 +100,7 @@ def _write(tree: DescriptorTree, name: str, raw: bytes) -> os.stat_result:
     with tree.binary_writer(name, exclusive=True) as handle:
         handle.write(raw)
         handle.flush()
-        os.fsync(handle.fileno())
+        durability.fsync(handle.fileno())
         return os.fstat(handle.fileno())
 
 

@@ -33,6 +33,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from sqlalchemy import select
 
+from aegis_alpha import durability
 from aegis_alpha.collection.records import (
     CollectionMode,
     CollectionReceipt,
@@ -1883,7 +1884,7 @@ PUBLISH_LEASE_DIRECTORY = "_leases"
 def _fsync_file(path: Path) -> None:
     descriptor = os.open(path, os.O_RDONLY)
     try:
-        os.fsync(descriptor)
+        durability.fsync(descriptor)
     finally:
         os.close(descriptor)
 
@@ -1891,7 +1892,7 @@ def _fsync_file(path: Path) -> None:
 def _fsync_directory(path: Path) -> None:
     descriptor = os.open(path, os.O_RDONLY)
     try:
-        os.fsync(descriptor)
+        durability.fsync(descriptor)
     finally:
         os.close(descriptor)
 

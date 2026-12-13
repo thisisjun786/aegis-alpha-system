@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Final, Protocol, Self, assert_never
 from urllib.parse import urlencode
 
+from aegis_alpha import durability
 from aegis_alpha.collection.records import (
     CollectionMode,
     CollectionRun,
@@ -295,7 +296,7 @@ class CollectorLock:
         os.ftruncate(descriptor, 0)
         os.lseek(descriptor, 0, os.SEEK_SET)
         os.write(descriptor, payload)
-        os.fsync(descriptor)
+        durability.fsync(descriptor)
         self._descriptor = descriptor
         self._owned_payload = payload
         self._acquired = True
@@ -368,7 +369,7 @@ class CollectorLock:
         os.ftruncate(descriptor, 0)
         os.lseek(descriptor, 0, os.SEEK_SET)
         os.write(descriptor, payload)
-        os.fsync(descriptor)
+        durability.fsync(descriptor)
         self._run_identity = run_identity
         self._owned_payload = payload
 
@@ -418,7 +419,7 @@ def _publish_immutable(destination: Path, content: bytes) -> bool:
         with os.fdopen(file_descriptor, "wb") as temporary_file:
             temporary_file.write(content)
             temporary_file.flush()
-            os.fsync(temporary_file.fileno())
+            durability.fsync(temporary_file.fileno())
         try:
             os.link(temporary_path, destination)
         except FileExistsError:

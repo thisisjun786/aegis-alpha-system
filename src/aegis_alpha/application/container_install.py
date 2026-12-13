@@ -11,6 +11,7 @@ import tarfile
 from dataclasses import replace
 from pathlib import Path
 
+from aegis_alpha import durability
 from aegis_alpha.application.collection_journal import journal_status
 from aegis_alpha.application.container_runtime import (
     ContainerInstallation,
@@ -75,7 +76,7 @@ def _write_owned(path: Path, payload: bytes, owner: str, *, executable: bool = F
                 with tree.binary_writer(backup, exclusive=True) as handle:
                     handle.write(existing)
                     handle.flush()
-                    os.fsync(handle.fileno())
+                    durability.fsync(handle.fileno())
         tree.atomic_write_bytes(path.name, payload)
         with tree.binary_reader(path.name) as handle:
             os.fchmod(handle.fileno(), 0o700 if executable else 0o600)
@@ -131,11 +132,11 @@ def _release(repository: Path, state: Path) -> tuple[Path, str]:
                 continue
             with path.open("rb") as handle:
                 os.fchmod(handle.fileno(), 0o444)
-                os.fsync(handle.fileno())
+                durability.fsync(handle.fileno())
         descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fchmod(descriptor, 0o500)
-            os.fsync(descriptor)
+            durability.fsync(descriptor)
         finally:
             os.close(descriptor)
     return root, revision
@@ -202,7 +203,7 @@ def _install_locked(
                 with tree.binary_writer(backup, exclusive=True) as handle:
                     handle.write(old)
                     handle.flush()
-                    os.fsync(handle.fileno())
+                    durability.fsync(handle.fileno())
         tree.atomic_write_bytes(control.name, payload)
     wrapper = (
         "#!/usr/bin/env python3\n" + _MANAGED + selected.installation_id + "\n"

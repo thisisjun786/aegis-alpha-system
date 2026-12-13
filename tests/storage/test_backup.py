@@ -10,6 +10,7 @@ from typing import cast
 
 import pytest
 
+from aegis_alpha import durability
 from aegis_alpha.storage import publication
 from aegis_alpha.storage.backup import backup, restore
 from aegis_alpha.storage.import_document import parse_import
@@ -538,7 +539,7 @@ def test_backup_manifest_beyond_the_configuration_bound_validates_and_restores(
         path.write_bytes(str(number).encode())
         path.chmod(0o600)
     # Durability is not under test here; skipping fsync keeps thousands of copies fast.
-    monkeypatch.setattr(os, "fsync", lambda _descriptor: None)
+    monkeypatch.setattr(durability, "fsync", lambda _descriptor: None)
     result = backup(home, tmp_path / "backup")
     assert (tmp_path / "backup" / "backup.json").stat().st_size > 1024 * 1024
     assert int(str(result["files"])) > _MANY_RAW_FILES

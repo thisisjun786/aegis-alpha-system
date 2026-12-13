@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from aegis_alpha import durability
 from aegis_alpha.data.descriptor_tree import DescriptorTree, DescriptorTreeError
 from aegis_alpha.storage.locks import private_directory, private_file, require_outside_checkout
 from aegis_alpha.storage.market import budgeted
@@ -63,7 +64,7 @@ def _copy_file(source: Path, target: Path) -> dict[str, object]:
                 hasher.update(chunk)
                 size += len(chunk)
             writer.flush()
-            os.fsync(writer.fileno())
+            durability.fsync(writer.fileno())
         destination.fsync_directory()
     return {"size_bytes": size, "sha256": hasher.hexdigest()}
 

@@ -26,6 +26,7 @@ from uuid import uuid4
 from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from aegis_alpha import durability
 from aegis_alpha.collection.registry import CollectionRegistry
 from aegis_alpha.data.finimpulse_collector import (
     CREDENTIAL_ENVIRONMENT_VARIABLE,
@@ -163,7 +164,7 @@ def _publish_immutable(path: Path, content: bytes) -> None:
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(content)
             handle.flush()
-            os.fsync(handle.fileno())
+            durability.fsync(handle.fileno())
         temporary.chmod(0o444)
         try:
             os.link(temporary, path)
@@ -174,7 +175,7 @@ def _publish_immutable(path: Path, content: bytes) -> None:
         temporary.unlink(missing_ok=True)
     directory = os.open(path.parent, os.O_RDONLY)
     try:
-        os.fsync(directory)
+        durability.fsync(directory)
     finally:
         os.close(directory)
 
@@ -208,12 +209,12 @@ def _restore_receipt_from_anchor(path: Path, artifact: bytes) -> None:
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(artifact)
         handle.flush()
-        os.fsync(handle.fileno())
+        durability.fsync(handle.fileno())
     pending.replace(path)
     path.with_name(f".{path.name}.pending").unlink(missing_ok=True)
     directory = os.open(path.parent, os.O_RDONLY)
     try:
-        os.fsync(directory)
+        durability.fsync(directory)
     finally:
         os.close(directory)
 
@@ -299,14 +300,14 @@ def write_durable_receipt(
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(content)
             handle.flush()
-            os.fsync(handle.fileno())
+            durability.fsync(handle.fileno())
     except BaseException:
         pending.unlink(missing_ok=True)
         raise
     pending.replace(path)
     directory = os.open(path.parent, os.O_RDONLY)
     try:
-        os.fsync(directory)
+        durability.fsync(directory)
     finally:
         os.close(directory)
     observed = sha256_hex(path.read_bytes())
