@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
@@ -45,6 +46,7 @@ _PRICE_PATH = re.compile(
 )
 _FLOAT_COLUMNS = ("open", "high", "low", "close", "volume", "unadjusted_close", "dividend")
 _ORDER = "observation_date, instrument_id, adjustment_basis, available_at, observation_id"
+_DESCRIPTOR_DIRECTORY = "/dev/fd" if sys.platform == "darwin" else "/proc/self/fd"
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +98,7 @@ class _PinnedFile:
     @property
     def scan_path(self) -> str:
         # Generated from an owned, open FD, never a caller path or glob.
-        return f"/proc/self/fd/{self.handle.fileno()}"
+        return f"{_DESCRIPTOR_DIRECTORY}/{self.handle.fileno()}"
 
 
 def _state(information: os.stat_result) -> tuple[int, ...]:

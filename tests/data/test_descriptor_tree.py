@@ -467,7 +467,8 @@ class _ShiftingPathLike:
 
 
 def _open_descriptors() -> set[str]:
-    return {entry.name for entry in Path("/proc/self/fd").iterdir()}
+    directory = "/dev/fd" if sys.platform == "darwin" else "/proc/self/fd"
+    return {entry.name for entry in Path(directory).iterdir()}
 
 
 TEXT_WITHOUT_NUL = "relative descriptor path must be text without NUL"

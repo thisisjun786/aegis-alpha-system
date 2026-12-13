@@ -734,11 +734,16 @@ paused = False
 def send(value):
     os.write(ack, (json.dumps(value) + '\\n').encode())
 
+def opened_path(fd):
+    if sys.platform == 'darwin':
+        path = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        return os.fsdecode(path.split(b'\\0', 1)[0])
+    return os.readlink('/proc/self/fd/' + str(fd))
+
 def observe(fd, operation):
     global paused
     info = os.fstat(fd)
-    descriptor = {'fd': fd, 'identity': [info.st_dev, info.st_ino],
-                  'path': os.readlink('/proc/self/fd/' + str(fd))}
+    descriptor = {'fd': fd, 'identity': [info.st_dev, info.st_ino], 'path': opened_path(fd)}
     try:
         result = flock(fd, operation)
     except BlockingIOError:
