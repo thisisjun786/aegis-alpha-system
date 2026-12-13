@@ -144,10 +144,10 @@ def test_rejects_before_arrow_export_when_cell_is_large(
     home = tmp_path / "native"
     import_large_cell(home, "nested")
 
-    def forbidden_export(_connection: duckdb.DuckDBPyConnection) -> pa.Table:
+    def forbidden_export(_relation: duckdb.DuckDBPyRelation) -> pa.Table:
         pytest.fail("oversized source was exported before byte admission")
 
-    monkeypatch.setattr(duckdb.DuckDBPyConnection, "to_arrow_table", forbidden_export)
+    monkeypatch.setattr(duckdb.DuckDBPyRelation, "to_arrow_table", forbidden_export)
     # When inspection evaluates its budget, Then no Arrow values are exported.
     with (
         open_workspace(home, require_strategies=True) as workspace,

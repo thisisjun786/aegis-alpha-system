@@ -22,6 +22,7 @@ from aegis_alpha.storage.promotion.engine import promote
 from aegis_alpha.storage.publication import recover_operations
 from aegis_alpha.storage.raw import put_raw, verify_raw
 from aegis_alpha.storage.rowset import rowset_hash
+from aegis_alpha.storage.source_library_schema import arrow_relation
 from aegis_alpha.storage.source_retirement import (
     RetirementError,
     plan_retirement,
@@ -716,8 +717,9 @@ def test_a_retired_legacy_unit_is_reused_and_verified(
             ).fetchone(),
         )
         (table,) = json.loads(manifest_json)["tables"]
-        rows = workspace.market.execute(
-            f'SELECT * EXCLUDE (_aas_ordinal) FROM "{table["target"]}"'  # noqa: S608 -- marker name
+        rows = arrow_relation(
+            workspace.market,
+            f'SELECT * EXCLUDE (_aas_ordinal) FROM "{table["target"]}"',  # noqa: S608 -- marker name
         ).to_arrow_table()
         _, raw_digest, size = put_raw(workspace.paths.raw, b"synthetic-copy")
         copy = SourceContent("synthetic", "history", 1, (SourceFile(raw_digest, size),))

@@ -444,11 +444,12 @@ def verify_tables(
             original = pa.ipc.read_schema(
                 pa.BufferReader(base64.b64decode(str(table["arrow_schema"])))
             )
-            batches = cast("duckdb.DuckDBPyConnection", conn).execute(query).to_arrow_reader(65536)
-            cast_reader = pa.RecordBatchReader.from_batches(
-                original, (batch.cast(original) for batch in batches)
-            )
-            observed = arrow_digest(cast_reader)
+            relation = schema.arrow_relation(cast("duckdb.DuckDBPyConnection", conn), query)
+            with relation.to_arrow_reader(65536) as batches:
+                cast_reader = pa.RecordBatchReader.from_batches(
+                    original, (batch.cast(original) for batch in batches)
+                )
+                observed = arrow_digest(cast_reader)
         if observed != (table["rows"], table["digest"]):
             raise ValueError("source library content/count mismatch")
 

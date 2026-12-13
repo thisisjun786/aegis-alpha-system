@@ -73,6 +73,7 @@ _COMMIT_CAPACITY = re.compile(
     r"|failed to offload data block) "
 )
 _NO_TRANSACTION = "no transaction is active"
+_INVALIDATED = "database has been invalidated"
 
 
 def initialize_market(
@@ -852,14 +853,19 @@ def budgeted(
 def rollback(connection: duckdb.DuckDBPyConnection) -> None:
     """Roll back the open transaction; a COMMIT that failed has already ended it.
 
-    So the error a failed COMMIT raised is never replaced by ROLLBACK's refusal.
+    So the error a failed COMMIT raised is never replaced by ROLLBACK's refusal. A COMMIT
+    that ran out of memory can invalidate the database: the connection then refuses every
+    statement, holds no transaction, and the file keeps its last committed state.
     """
-    import duckdb  # noqa: PLC0415 -- the driver's transaction error type
+    import duckdb  # noqa: PLC0415 -- the driver's error types
 
     try:
         _ = connection.execute("ROLLBACK")
     except duckdb.TransactionException as error:
         if _NO_TRANSACTION not in str(error):
+            raise
+    except duckdb.FatalException as error:
+        if _INVALIDATED not in str(error):
             raise
 
 

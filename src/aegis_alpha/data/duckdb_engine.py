@@ -1,4 +1,4 @@
-"""DuckDB v2 prerelease read-side validation queries for price Parquet.
+"""DuckDB read-side validation queries for price Parquet.
 
 Phase 1 scans the ADR 0002 Hive layout without writing Parquet, PostgreSQL, or
 artifacts. The pyarrow canonical generation and validation paths remain
@@ -8,8 +8,8 @@ These builders deliberately do not port ``validate_partition`` checks for
 required-column nulls, adjustment/source identity, date-coverage bounds, or
 partition-year consistency. The glob selects only ``part-*.parquet``. Basis
 parity is set-based by key, while the pyarrow oracle compares aligned sorted
-rows positionally. In some single-file ``read_parquet`` query shapes the pinned
-preview mis-evaluates both ``isnan(NaN)`` and direct comparisons involving NaN;
+rows positionally. In some single-file ``read_parquet`` query shapes DuckDB
+mis-evaluates both ``isnan(NaN)`` and direct comparisons involving NaN;
 separately, DuckDB's documented PostgreSQL-style NaN ordering differs from the
 pyarrow oracle's IEEE behavior. ``isfinite`` and ``isinf`` remain correct on the
 affected scan path. The sole comparison helper therefore defines an ordered
@@ -25,8 +25,8 @@ from typing import Final, Protocol
 
 import duckdb
 
-EXPECTED_DUCKDB_VERSION: Final = "1.6.0.dev365"
-_V2_ENGINE_PREFIX: Final = "v2.0.0-"
+EXPECTED_DUCKDB_VERSION: Final = "2.0.1"
+_EXPECTED_ENGINE_VERSION: Final = "v2.0.1"
 _GLOB_METACHARACTERS: Final = "*?["
 _FLOAT_COLUMNS: Final = (
     "open",
@@ -85,7 +85,7 @@ class _QueryResult(Protocol):
 
 
 class _QueryConnection(Protocol):
-    def sql(self, query: str) -> _QueryResult: ...
+    def execute(self, query: str) -> _QueryResult: ...
 
 
 def connect() -> duckdb.DuckDBPyConnection:
@@ -94,17 +94,17 @@ def connect() -> duckdb.DuckDBPyConnection:
     return duckdb.connect()
 
 
-def assert_v2_prerelease(connection: _QueryConnection) -> None:
+def assert_pinned_engine(connection: _QueryConnection) -> None:
     """Fail closed unless package and engine identities match the exact pin."""
 
     if duckdb.__version__ != EXPECTED_DUCKDB_VERSION:
         raise RuntimeError(
             f"expected duckdb package {EXPECTED_DUCKDB_VERSION}, got {duckdb.__version__}"
         )
-    row = connection.sql("SELECT version()").fetchone()
-    if row is None or not str(row[0]).startswith(_V2_ENGINE_PREFIX):
+    row = connection.execute("SELECT version()").fetchone()
+    if row is None or row[0] != _EXPECTED_ENGINE_VERSION:
         actual = "no version row" if row is None else str(row[0])
-        raise RuntimeError(f"expected a {_V2_ENGINE_PREFIX} prerelease engine, got {actual}")
+        raise RuntimeError(f"expected engine {_EXPECTED_ENGINE_VERSION}, got {actual}")
 
 
 def price_partition_glob(dataset_dir: str | Path) -> str:
@@ -223,7 +223,7 @@ def basis_parity_violation_counts_by_year_sql(dataset_dir: str | Path) -> str:
 
 
 def _count(connection: _QueryConnection, sql: str) -> int:
-    row = connection.sql(sql).fetchone()
+    row = connection.execute(sql).fetchone()
     if row is None or not isinstance(row[0], int):
         raise RuntimeError("DuckDB count query did not return an integer")
     return row[0]
@@ -231,7 +231,7 @@ def _count(connection: _QueryConnection, sql: str) -> int:
 
 def _partition_counts(connection: _QueryConnection, sql: str) -> PartitionCounts:
     counts: PartitionCounts = {}
-    for adjustment, year, count in connection.sql(sql).fetchall():
+    for adjustment, year, count in connection.execute(sql).fetchall():
         if not isinstance(adjustment, str) or not isinstance(year, int):
             raise TypeError("DuckDB partition count query returned an invalid key")
         if not isinstance(count, int):
@@ -242,7 +242,7 @@ def _partition_counts(connection: _QueryConnection, sql: str) -> PartitionCounts
 
 def _year_counts(connection: _QueryConnection, sql: str) -> dict[int, int]:
     counts: dict[int, int] = {}
-    for year, count in connection.sql(sql).fetchall():
+    for year, count in connection.execute(sql).fetchall():
         if not isinstance(year, int) or not isinstance(count, int):
             raise TypeError("DuckDB year count query returned invalid values")
         counts[year] = count

@@ -5,10 +5,7 @@ from __future__ import annotations
 # ruff: noqa: S608 -- generated and quoted identifiers only; source values use Arrow.
 import base64
 import hashlib
-import math
-import sqlite3
-from contextlib import suppress
-from decimal import Decimal
+from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING, cast
 
 from aegis_alpha.data.descriptor_tree import DescriptorTreeError
@@ -17,6 +14,8 @@ from aegis_alpha.storage.raw import verify_raw
 from aegis_alpha.storage.source_library_digest import arrow_digest, canonical_batch, fixed_batches
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     import duckdb
     import pyarrow as pa
 
@@ -105,6 +104,27 @@ def ingest_arrow_retained(  # noqa: PLR0913 -- explicit provenance and reader in
     )
 
 
+@contextmanager
+def _incoming(conn: duckdb.DuckDBPyConnection, data: pa.Table | pa.RecordBatch) -> Iterator[None]:
+    """Expose one Arrow object as ``source_incoming`` to the statements in the block.
+
+    DuckDB refuses to drop the view while the connection holds an unread result or an
+    aborted transaction, so the view lives only around its own statements and a failed
+    block rolls back before the removal.
+    """
+    import duckdb  # noqa: PLC0415
+
+    conn.register("source_incoming", data)
+    try:
+        yield
+    except BaseException:
+        with suppress(duckdb.TransactionException):
+            conn.execute("ROLLBACK")
+        conn.unregister("source_incoming")
+        raise
+    conn.unregister("source_incoming")
+
+
 def _ingest(  # noqa: PLR0913 -- explicit provenance and reader input
     workspace: Workspace,
     source_id: str,
@@ -154,28 +174,26 @@ def _ingest(  # noqa: PLR0913 -- explicit provenance and reader input
     digest = hashlib.sha256()
     conn.execute("BEGIN TRANSACTION")
     try:
-        conn.register("source_incoming", empty)
-        conn.execute(
-            "CREATE TABLE "
-            + schema.quoted(target)
-            + " AS SELECT "
-            + selection
-            + " FROM source_incoming"
-        )
-        conn.unregister("source_incoming")
+        with _incoming(conn, empty):
+            conn.execute(
+                "CREATE TABLE "
+                + schema.quoted(target)
+                + " AS SELECT "
+                + selection
+                + " FROM source_incoming"
+            )
         for batch in fixed_batches(reader):
             digest.update(canonical_batch(batch))
             ordinal = pa.array(range(count, count + len(batch)), type=pa.int64())
             incoming = pa.RecordBatch.from_arrays([*batch.columns, ordinal], schema=augmented)
-            conn.register("source_incoming", incoming)
-            conn.execute(
-                "INSERT INTO "
-                + schema.quoted(target)
-                + " SELECT "
-                + selection
-                + " FROM source_incoming"
-            )
-            conn.unregister("source_incoming")
+            with _incoming(conn, incoming):
+                conn.execute(
+                    "INSERT INTO "
+                    + schema.quoted(target)
+                    + " SELECT "
+                    + selection
+                    + " FROM source_incoming"
+                )
             count += len(batch)
         table = {
             "name": table_name,
@@ -195,37 +213,3 @@ def _ingest(  # noqa: PLR0913 -- explicit provenance and reader input
         with suppress(duckdb.TransactionException):
             conn.execute("ROLLBACK")
         raise
-    finally:
-        conn.unregister("source_incoming")
-
-
-def _json(value: object) -> object:
-    if isinstance(value, bytes):
-        return {"base64": base64.b64encode(value).decode()}
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, float) and not math.isfinite(value):
-        return {"float": value.hex()}
-    return value
-
-
-def json_rows(
-    cursor: sqlite3.Cursor | duckdb.DuckDBPyConnection, table: dict[str, object]
-) -> list[dict[str, object]]:
-    import pyarrow as pa  # noqa: PLC0415
-    import pyarrow.compute as pc  # noqa: PLC0415
-
-    if isinstance(cursor, sqlite3.Cursor):
-        return [
-            dict(zip(cast("list[str]", table["columns"]), map(_json, row), strict=True))
-            for row in cursor.fetchall()
-        ]
-    original = pa.ipc.read_schema(pa.BufferReader(base64.b64decode(str(table["arrow_schema"]))))
-    values = cursor.to_arrow_table().cast(original)
-    columns = {}
-    for field, column in zip(original, values.columns, strict=True):
-        if pa.types.is_temporal(field.type) or pa.types.is_decimal(field.type):
-            columns[field.name] = pc.cast(column, pa.string()).to_pylist()
-        else:
-            columns[field.name] = [_json(value) for value in column.to_pylist()]
-    return [dict(zip(columns, row, strict=True)) for row in zip(*columns.values(), strict=True)]

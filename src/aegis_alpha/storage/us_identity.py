@@ -208,7 +208,11 @@ def read_rows(
     with ``TIMESTAMP WITH TIME ZONE`` columns read like any other.
     """
     from aegis_alpha.storage.source_library import list_tables, source_entry  # noqa: PLC0415
-    from aegis_alpha.storage.source_library_schema import connections, quoted  # noqa: PLC0415
+    from aegis_alpha.storage.source_library_schema import (  # noqa: PLC0415
+        arrow_relation,
+        connections,
+        quoted,
+    )
     from aegis_alpha.storage.source_reader import SourcePin, resolve_source  # noqa: PLC0415
 
     source = source_entry(workspace, source_id)
@@ -235,15 +239,19 @@ def read_rows(
         + " ORDER BY _aas_ordinal"
     )
     connection = connections(workspace)[str(resolved["store"])]
+
+    def kept(items: Iterable[Mapping[str, object]]) -> list[tuple[object, ...]]:
+        return [
+            tuple(item[name] for name in columns) for item in items if keep is None or keep(item)
+        ]
+
     if resolved["format"] == "sqlite":
-        items: Iterator[Mapping[str, object]] = (
-            dict(zip(columns, row, strict=True))
-            for row in cast("sqlite3.Connection", connection).execute(query)
-        )
+        cursor = cast("sqlite3.Connection", connection).execute(query)
+        rows = kept(dict(zip(columns, row, strict=True)) for row in cursor)
     else:
-        reader = cast("duckdb.DuckDBPyConnection", connection).execute(query).to_arrow_reader(65536)
-        items = (item for batch in reader for item in batch.to_pylist())
-    rows = [tuple(item[name] for name in columns) for item in items if keep is None or keep(item)]
+        relation = arrow_relation(cast("duckdb.DuckDBPyConnection", connection), query)
+        with relation.to_arrow_reader(65536) as reader:
+            rows = kept(item for batch in reader for item in batch.to_pylist())
     return SourceRows(LINK_PREFIX + source_id, columns, tuple(rows))
 
 
@@ -254,7 +262,11 @@ def read_export_rows(workspace: Workspace, source_id: str) -> ExportRows:
     DuckDB, so only one row per series reaches Python.
     """
     from aegis_alpha.storage.source_library import list_tables, source_entry  # noqa: PLC0415
-    from aegis_alpha.storage.source_library_schema import connections, quoted  # noqa: PLC0415
+    from aegis_alpha.storage.source_library_schema import (  # noqa: PLC0415
+        arrow_relation,
+        connections,
+        quoted,
+    )
     from aegis_alpha.storage.source_reader import SourcePin, resolve_source  # noqa: PLC0415
 
     if not source_id.startswith(EXPORT_PREFIX):
@@ -278,13 +290,13 @@ def read_export_rows(workspace: Workspace, source_id: str) -> ExportRows:
         f'max("date") AS last_day FROM {target} GROUP BY "assetid", "symbol", "database") s '
         "ON t._aas_ordinal = s.first_ordinal ORDER BY t._aas_ordinal"
     )
-    reader = connection.execute(query).to_arrow_reader(65536)
     rows: list[tuple[object, ...]] = []
     spans: list[tuple[object, object]] = []
-    for batch in reader:
-        for item in batch.to_pylist():
-            rows.append(tuple(item[name] for name in columns))
-            spans.append((item["first_day"], item["last_day"]))
+    with arrow_relation(connection, query).to_arrow_reader(65536) as reader:
+        for batch in reader:
+            for item in batch.to_pylist():
+                rows.append(tuple(item[name] for name in columns))
+                spans.append((item["first_day"], item["last_day"]))
     return ExportRows(
         SourceRows(LINK_PREFIX + source_id, columns, tuple(rows)), tuple(spans), linked
     )

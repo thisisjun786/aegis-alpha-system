@@ -308,6 +308,10 @@ contract. This is a new embedded implementation, not a port of retired SQLite.
   constraint violation whose quoted key happens to contain those words. A failed COMMIT has
   already ended its transaction, so the rollback after it must never replace that error with
   ROLLBACK's "no transaction is active"; market writers use `market.rollback` for that.
+  A COMMIT that ran out of memory can also invalidate the database: the connection then
+  refuses every statement, ROLLBACK included (`market.rollback` tolerates that refusal too),
+  the file keeps its last committed state, and only a new process can read it. The bulk
+  resolver below cannot read evidence on such a connection, so it reports an unknown outcome.
 - A bulk COMMIT error is ambiguous until durable evidence is read. `run_publication`
   rolls back before calling the bulk writer's resolver, which reads the dataset head,
   marker, rows and flags in a fresh transaction. An exact planned marker whose rows and
