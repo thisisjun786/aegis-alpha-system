@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -243,6 +244,28 @@ def test_file_state_held_through_duckdb_read(
     with pytest.raises(ValueError):
         read_prices(_view(artifact), root, _query())
     assert reached == [True]
+
+
+def test_scan_path_reads_pinned_bytes_without_moving_the_handle(tmp_path: Path) -> None:
+    # Given a pinned artifact whose handle sits mid-file, When DuckDB scans the descriptor
+    # path after the catalog name is renamed and then unlinked, Then every scan returns the
+    # pinned rows and the handle position used for hashing is unchanged.
+    artifact = _artifact(tmp_path, [_row(), _row("i-2", ordinal=1)])
+    target = tmp_path / artifact.relative_path
+    scan = "SELECT * FROM read_parquet(?, hive_partitioning=false) ORDER BY instrument_id"
+    with duckdb.connect(config={"threads": 2}) as connection, target.open("rb") as handle:
+        expected = connection.execute(scan, [str(target)]).fetchall()
+        pin = pinned_prices._PinnedFile(artifact, handle, ())  # noqa: SLF001
+        os.lseek(handle.fileno(), 7, os.SEEK_SET)
+        scans = [connection.execute(scan, [pin.scan_path]).fetchall()]
+        moved = target.with_name("moved.parquet")
+        target.rename(moved)
+        scans.append(connection.execute(scan, [pin.scan_path]).fetchall())
+        moved.unlink()
+        scans.append(connection.execute(scan, [pin.scan_path]).fetchall())
+        assert os.lseek(handle.fileno(), 0, os.SEEK_CUR) == 7
+    assert len(expected) == 2
+    assert scans == [expected, expected, expected]
 
 
 @pytest.mark.parametrize(
