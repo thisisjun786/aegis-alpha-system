@@ -23,7 +23,7 @@ from aegis_alpha.storage.workspace import Workspace, initialize, open_workspace
 from tests.data.qveris_support import bulk_job, fx_job
 from tests.storage.test_qveris_actions import EX, _dividend, _fx_rows, _split, replay
 
-# Serial: replaying a Qveris job takes the host-wide account lease (an abstract Unix socket
+# Serial: replaying a Qveris job takes the host-wide account lease (a /tmp lock file
 # named by the account), so every file that takes it runs in one xdist worker.
 pytestmark = pytest.mark.xdist_group("qveris-account-lease")
 

@@ -16,7 +16,7 @@ from aegis_alpha.data.qveris_parallel_batch import collect_parallel_cohorts
 from aegis_alpha.data.qveris_store import QverisStore
 from tests.data.test_qveris_acquisition import FakeQveris, eod_job, fred_job
 
-# Serial: these tests take the host-wide Qveris account lease (an abstract Unix socket named by
+# Serial: these tests take the host-wide Qveris account lease (a /tmp lock file named by
 # the account), so every file that takes it runs in one xdist worker.
 pytestmark = pytest.mark.xdist_group("qveris-account-lease")
 

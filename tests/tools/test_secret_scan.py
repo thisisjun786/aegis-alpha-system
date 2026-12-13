@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import tarfile
 from pathlib import Path
@@ -59,10 +60,15 @@ def prepare(tmp_path: Path) -> tuple[Path, dict[str, str]]:
         output.addfile(info, io.BytesIO(payload))
     source = Path(__file__).resolve().parents[2]
     wrapper = (source / "scripts/verify-secrets").read_text()
-    pin = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
-    (root / "scripts/verify-secrets").write_text(
-        wrapper.replace(pin, hashlib.sha256(archive.read_bytes()).hexdigest())
+    # Repin every platform's archive, so the host's own branch checks the fixture.
+    for platform in ("linux_x64", "darwin_arm64"):
+        assert f"platform={platform} checksum=" in wrapper
+    wrapper = re.sub(
+        r"checksum=[0-9a-f]{64}",
+        "checksum=" + hashlib.sha256(archive.read_bytes()).hexdigest(),
+        wrapper,
     )
+    (root / "scripts/verify-secrets").write_text(wrapper)
     (root / ".gitleaks.toml").write_text((source / ".gitleaks.toml").read_text())
     (root / ".gitleaksignore").write_text("unreviewed ignore\n")
     tools = tmp_path / "bin"

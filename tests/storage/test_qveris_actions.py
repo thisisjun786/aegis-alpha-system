@@ -32,7 +32,7 @@ from aegis_alpha.storage.workspace import Workspace, initialize, open_workspace
 from tests.data.qveris_support import bulk_job, complete, fx_job, identity_bytes
 from tests.storage.promotion_support import publish_calendar, register_symbols, us
 
-# Serial: these tests take the host-wide Qveris account lease (an abstract Unix socket named by
+# Serial: these tests take the host-wide Qveris account lease (a /tmp lock file named by
 # the account), so every file that takes it runs in one xdist worker.
 pytestmark = pytest.mark.xdist_group("qveris-account-lease")
 

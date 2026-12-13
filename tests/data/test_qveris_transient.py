@@ -19,7 +19,7 @@ from aegis_alpha.data.qveris_contracts import load_json, object_value
 from tests.data.qveris_support import ScriptedQveris, account_key, bulk_job
 from tests.data.test_qveris_acquisition import NOW
 
-# Serial: these tests take the host-wide Qveris account lease (an abstract Unix socket named by
+# Serial: these tests take the host-wide Qveris account lease (a /tmp lock file named by
 # the account), so every file that takes it runs in one xdist worker.
 pytestmark = pytest.mark.xdist_group("qveris-account-lease")
 

@@ -1051,11 +1051,38 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 libc = ctypes.CDLL(None, use_errno=True)
-if libc.prctl(36, 1, 0, 0, 0) != 0:
-    raise OSError(ctypes.get_errno(), "PR_SET_CHILD_SUBREAPER")
+if sys.platform == "linux":
+    tracking = "subreaper"
+    if libc.prctl(36, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "PR_SET_CHILD_SUBREAPER")
+
+    def leaked(session):
+        # Every orphaned descendant is adopted by this subreaper.
+        children = Path(f"/proc/self/task/{os.getpid()}/children").read_text()
+        return [int(pid) for pid in children.split()]
+
+elif sys.platform == "darwin":
+    # No subreaper: orphans move to launchd but keep the CLI's new session.
+    tracking = "session"
+
+    def leaked(session):
+        size = libc.proc_listallpids(None, 0)
+        pids = (ctypes.c_int * (2 * size))()
+        found = []
+        for pid in pids[: libc.proc_listallpids(pids, ctypes.sizeof(pids))]:
+            try:
+                if os.getsid(pid) == session:
+                    found.append(pid)
+            except ProcessLookupError:
+                pass
+        return found
+
+else:
+    raise RuntimeError(f"no descendant tracking for {sys.platform}")
 command = sys.argv[1:]
 child = subprocess.Popen(
     command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -1070,8 +1097,7 @@ except BaseException:
 finally:
     # The isolated supervisor has no children other than this CLI's tree. Any
     # adopted descendant is a leak, even when the CLI returned success.
-    children_path = Path(f"/proc/self/task/{os.getpid()}/children")
-    descendants = [int(pid) for pid in children_path.read_text().split()]
+    descendants = leaked(child.pid)
     for pid in descendants:
         os.kill(pid, signal.SIGKILL)
     reaped = []
@@ -1081,39 +1107,46 @@ finally:
             reaped.append([pid, status])
         except ChildProcessError:
             break
-    remaining = Path(f"/proc/self/task/{os.getpid()}/children").read_text().strip()
+    # Killed orphans adopted by launchd stay listed until launchd reaps them.
+    deadline = time.monotonic() + 5
+    while (remaining := leaked(child.pid)) and time.monotonic() < deadline:
+        time.sleep(0.05)
     if remaining or descendants:
         raise RuntimeError(
             f"CLI leaked descendants: {descendants}; remaining={remaining}; reaped={reaped}"
         )
 print(json.dumps({"command": command, "pid": child.pid, "exit_code": child.returncode,
-                  "stdout": stdout, "stderr": stderr, "subreaper": True,
+                  "stdout": stdout, "stderr": stderr, "tracking": tracking,
                   "descendants": descendants, "remaining": remaining, "reaped": reaped}))
 """
 
 
-def fresh_cli(path: Path, digest: str) -> Document:
-    completed = subprocess.run(  # noqa: S603 -- owned synthetic CLI under isolated subreaper
-        [
-            sys.executable,
-            "-c",
-            _SUPERVISOR,
-            sys.executable,
-            "-m",
-            "aegis_alpha",
-            "backtest",
-            "--input",
-            str(path),
-            "--sha256",
-            digest,
-        ],
+def supervise(*command: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 -- owned synthetic command under an isolated tracker
+        [sys.executable, "-c", _SUPERVISOR, *command],
         capture_output=True,
         text=True,
         timeout=40,
         check=False,
     )
+
+
+def fresh_cli(path: Path, digest: str) -> Document:
+    completed = supervise(
+        sys.executable, "-m", "aegis_alpha", "backtest", "--input", str(path), "--sha256", digest
+    )
     assert completed.returncode == 0, completed.stderr
     return json.loads(completed.stdout)
+
+
+def test_fresh_cli_supervisor_reports_an_orphaned_descendant() -> None:
+    # The orphan closes the CLI's output pipes, as a daemon would, so the CLI's
+    # own exit is what the supervisor observes.
+    leaker = "import os, time\nif os.fork() == 0:\n    os.closerange(0, 3)\n    time.sleep(20)\n"
+    completed = supervise(sys.executable, "-c", leaker)
+    assert completed.returncode != 0
+    assert "CLI leaked descendants: [" in completed.stderr
+    assert "remaining=[]" in completed.stderr
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
@@ -1133,8 +1166,8 @@ def test_actual_emitted_fresh_cli(version: str, tmp_path: Path) -> None:
     assert exported.envelope_sha256 == expected_digest
     receipt = fresh_cli(path, exported.envelope_sha256)
     assert receipt["exit_code"] == 0, receipt["stderr"]
-    assert receipt["subreaper"] is True
-    assert receipt["remaining"] == ""
+    assert receipt["tracking"] == {"linux": "subreaper", "darwin": "session"}[sys.platform]
+    assert receipt["remaining"] == []
     assert receipt["descendants"] == receipt["reaped"] == []
     response = json.loads(receipt["stdout"])
     result = response["result"] if version == "v1" else response["result"]["account"]

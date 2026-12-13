@@ -20,7 +20,7 @@ cleanup() {
   local rc=$? name found
   trap - EXIT INT TERM
   verify_stop_child
-  for name in "${containers[@]}"; do
+  for name in ${containers[@]+"${containers[@]}"}; do
     found="$(timeout -k 2 10 docker container inspect --format "{{index .Config.Labels \"$label\"}}" "$name" 2>/dev/null)" || continue
     if [[ "$found" == "$owner" ]]; then
       timeout -k 2 10 docker container rm --force "$name" >/dev/null || rc=1

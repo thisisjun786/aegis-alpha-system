@@ -73,8 +73,8 @@ from tests.storage.promotion_support import spec as price_spec
 from tests.storage.test_macro_fx import _rule, _spec
 from tests.storage.test_us_collection import POLICY, _history, _promote_alfred, _sec_spec
 
-# Serial: the scripted Qveris gateway takes the host-wide account lease (an abstract Unix
-# socket named by the synthetic account), so every file that takes it runs in one worker.
+# Serial: the scripted Qveris gateway takes the host-wide account lease (a /tmp lock
+# file named by the synthetic account), so every file that takes it runs in one worker.
 pytestmark = pytest.mark.xdist_group("qveris-account-lease")
 
 CIK, OTHER = "0000000101", "0000000202"

@@ -34,11 +34,11 @@ active_pids=()
 cleanup() {
   local rc=$? pid
   trap - EXIT INT TERM
-  for pid in "${active_pids[@]}"; do
+  for pid in ${active_pids[@]+"${active_pids[@]}"}; do
     # timeout owns its process group. Fall back to its PID if it has not exec'd.
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
   done
-  for pid in "${active_pids[@]}"; do
+  for pid in ${active_pids[@]+"${active_pids[@]}"}; do
     AAS_VERIFY_CHILD_PID="$pid"
     verify_stop_child
   done

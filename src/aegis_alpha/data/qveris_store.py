@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import errno
 import fcntl
 import hashlib
 import os
 import secrets
-import socket
+import stat
 from contextlib import AbstractContextManager, ExitStack, nullcontext
 from decimal import Decimal
 from pathlib import Path
@@ -51,32 +50,109 @@ def validate_destination(label: str, destination: Path) -> Path:
     return destination
 
 
+def _sticky_tmp() -> int:
+    directory = os.open("/tmp", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)  # noqa: S108 -- admitted only when root-owned and sticky
+    info = os.fstat(directory)
+    if info.st_uid == 0 and info.st_mode & stat.S_ISVTX:
+        return directory
+    os.close(directory)
+    raise RuntimeError("Qveris account lease needs a root-owned sticky /tmp")
+
+
+def _lock(descriptor: int) -> None:
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        raise RuntimeError("Qveris account lease is not a regular file")
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise BlockingIOError("Qveris account is owned by another process") from None
+
+
+class AccountLease(AbstractContextManager["AccountLease"]):
+    """An exclusive flock on ``/tmp/aas-qveris-<account hash>.lock``, held until close or death.
+
+    The shared sticky ``/tmp`` lets only a lease file's owner unlink it, so a holder whose
+    path still names its locked inode is the only holder in this mount namespace.
+    """
+
+    def __init__(self, account_key: str) -> None:
+        self.name = f"aas-qveris-{hashlib.sha256(account_key.encode('utf-8')).hexdigest()}.lock"
+        self._directory = _sticky_tmp()
+        self._descriptor: int | None = None
+        try:
+            self._descriptor = self._acquire()
+        except BaseException:
+            os.close(self._directory)
+            raise
+
+    def _open(self) -> int | None:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        try:
+            return os.open(self.name, flags, dir_fd=self._directory)
+        except FileNotFoundError:
+            pass
+        try:
+            descriptor = os.open(
+                self.name, flags | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=self._directory
+            )
+        except FileExistsError:
+            return None
+        os.fchmod(descriptor, 0o644)
+        return descriptor
+
+    def _acquire(self) -> int:
+        while True:
+            descriptor = self._open()
+            if descriptor is None:
+                continue
+            try:
+                _lock(descriptor)
+                if self._names(descriptor):
+                    return descriptor
+            except BaseException:
+                os.close(descriptor)
+                raise
+            os.close(descriptor)
+
+    def _names(self, descriptor: int) -> bool:
+        try:
+            visible = os.stat(self.name, dir_fd=self._directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        opened = os.fstat(descriptor)
+        return (visible.st_dev, visible.st_ino) == (opened.st_dev, opened.st_ino)
+
+    def assert_held(self) -> None:
+        if self._descriptor is None or not self._names(self._descriptor):
+            raise RuntimeError("Qveris account lease file changed during execution")
+
+    def __exit__(self, *_args: object) -> None:
+        descriptor, self._descriptor = self._descriptor, None
+        try:
+            if descriptor is not None:
+                if self._names(descriptor) and os.fstat(descriptor).st_uid == os.getuid():
+                    os.unlink(self.name, dir_fd=self._directory)
+                os.close(descriptor)
+        finally:
+            os.close(self._directory)
+
+
 class QverisStore(AbstractContextManager["QverisStore"]):
     def __init__(self, root: Path, account_key: str) -> None:
         self.root = validate_destination("Qveris evidence root", root)
         self.account_key = account_key
         self.tree: DescriptorTree | None = None
+        self._lease: AccountLease | None = None
         self._resources: ExitStack | None = None
 
     def __enter__(self) -> Self:
         resources = ExitStack()
         try:
-            # A local kernel lease needs no extra storage root and dies with its owner.
-            # This abstract Unix socket only binds; it never listens or exchanges data.
-            lease = resources.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
-            address = (
-                "\0aas-qveris-account-"
-                + hashlib.sha256(self.account_key.encode("utf-8")).hexdigest()
-            )
-            try:
-                lease.bind(address)
-            except OSError as error:
-                if error.errno == errno.EADDRINUSE:
-                    raise BlockingIOError("Qveris account is owned by another process") from None
-                raise
+            lease = resources.enter_context(AccountLease(self.account_key))
             tree = resources.enter_context(open_directory(self.root, create=True))
             fcntl.flock(tree.descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.tree = tree
+            self._lease = lease
             self.publish(
                 "credential-binding.json",
                 canonical_json_bytes({"credential_sha256": self.account_key}),
@@ -85,12 +161,14 @@ class QverisStore(AbstractContextManager["QverisStore"]):
             self._resources = resources
         except BaseException:
             self.tree = None
+            self._lease = None
             resources.close()
             raise
         return self
 
     def __exit__(self, *_args: object) -> None:
         self.tree = None
+        self._lease = None
         resources = self._resources
         self._resources = None
         if resources is not None:
@@ -103,6 +181,8 @@ class QverisStore(AbstractContextManager["QverisStore"]):
 
     def assert_owned(self) -> None:
         tree = self._tree()
+        if self._lease is not None:
+            self._lease.assert_held()
         with DescriptorTree.open_path(self.root) as visible:
             if visible.identity != tree.identity:
                 raise RuntimeError("Qveris evidence root changed during execution")

@@ -29,7 +29,7 @@ from aegis_alpha.data.qveris_contracts import QverisJob, object_value
 from tests.data.qveris_support import ScriptedQveris, account_key, bar
 
 # Serial: the warned replays acquire through the scripted gateway, which takes the host-wide
-# Qveris account lease (an abstract Unix socket named by the account).
+# Qveris account lease (a /tmp lock file named by the account).
 pytestmark = pytest.mark.xdist_group("qveris-account-lease")
 
 TODAY = date(2026, 9, 17)

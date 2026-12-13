@@ -50,10 +50,12 @@ PY
 prepare_verify_environment() (
   # Lock the parent directory across BOTH python install and sync. Its inode
   # survives venv replacement, and no lock file is left in the checkout.
-  local setup_fd
-  command -v flock >/dev/null || { echo "verify: flock is required" >&2; return 1; }
-  exec {setup_fd}<"$(dirname "$UV_PROJECT_ENVIRONMENT")" || return
-  flock -n "$setup_fd" || { echo "verify: another setup owns this environment" >&2; return 1; }
+  # Portable flock(1): the flock(2) lock lives on fd 9's open file, so it outlasts
+  # perl and is released when this subshell and its children exit.
+  exec 9<"$(dirname "$UV_PROJECT_ENVIRONMENT")" || return
+  perl -MFcntl=:flock -e 'open(my $lock, "<&=", 9) or die "verify: setup lock: $!\n";
+    flock($lock, LOCK_EX | LOCK_NB)
+    or do { print STDERR "verify: another setup owns this environment\n"; exit 1 }' || return
   local version
   version="$(cat "$_AAS_VERIFY_ROOT/.python-version")" || return
   uv python install "$version" || return
@@ -101,7 +103,9 @@ ensure_verify_toolchain() {
 # can reap the client. Resource-owning lanes additionally clean up their artifacts.
 verify_run() {
   local rc=0
-  setsid "$@" &
+  # Portable setsid(1): the new session's id is the command's PID.
+  perl -MPOSIX -e 'POSIX::setsid() or die "setsid: $!\n"; exec { $ARGV[0] } @ARGV
+    or do { print STDERR "$ARGV[0]: $!\n"; exit($!{ENOENT} ? 127 : 126) }' "$@" &
   AAS_VERIFY_CHILD_PID=$!
   wait "$AAS_VERIFY_CHILD_PID" || rc=$?
   AAS_VERIFY_CHILD_PID=""

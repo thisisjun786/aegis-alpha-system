@@ -46,11 +46,11 @@ The root `conftest.py` owns network, home, data-root and disposable DB isolation
   `conftest.py`) schedules an unmarked test by its file: one file runs start to finish in one
   worker, so module fixtures are built once per file, and process-global state (`os.environ`,
   `chdir`, signal handlers, `/proc/self/fd`) is never shared between workers. A file whose
-  tests hold a resource shared across processes (a fixed path outside `tmp_path`, a port, an
-  abstract Unix socket, a system-wide lock) carries
+  tests hold a resource shared across processes (a fixed path outside `tmp_path`, a port, a
+  system-wide lock) carries
   `pytestmark = pytest.mark.xdist_group("<resource>")` under a `# Serial: <reason>` comment;
   every file of one group runs in one worker. Today the only group is
-  `qveris-account-lease`: the Qveris store binds an abstract socket named by the account.
+  `qveris-account-lease`: the Qveris store flocks a `/tmp` file named by the account.
   Synthetic clients use `isolation.synthetic_account` to derive stable accounts from the
   process's isolation root, or `qveris_support.account_key` for a specific disposable raw
   root, so independent pytest invocations do not contend. Never add a fixed lease-taking
