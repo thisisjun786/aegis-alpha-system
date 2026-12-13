@@ -19,7 +19,7 @@ def test_required_gate_aggregates_all_jobs() -> None:
     assert "name: ${{ github.base_ref == 'main' && 'release-gate' || 'dev-gate' }}" in body
     assert re.findall(r"(?m)^    if: (.*)$", body) == ["always()"]
     assert re.findall(r"(?m)^    needs: (.*)$", body) == [
-        "[changes, style, types, tests, database, package, container, docs, security]",
+        "[changes, style, types, tests, tests-macos, database, package, container, docs, security]",
     ]
     assert "CI_NEEDS: ${{ toJSON(needs) }}" in body
     assert "scripts.ci_gate --mode" in body
@@ -29,7 +29,17 @@ def test_required_gate_aggregates_all_jobs() -> None:
 
 def test_independent_jobs_and_fixed_candidate() -> None:
     jobs = workflow_jobs()
-    for job in ("style", "types", "tests", "database", "package", "container", "docs", "security"):
+    for job in (
+        "style",
+        "types",
+        "tests",
+        "tests-macos",
+        "database",
+        "package",
+        "container",
+        "docs",
+        "security",
+    ):
         assert re.findall(r"(?m)^    needs: (.*)$", jobs[job]) == ["changes"]
         assert "ref: ${{ github.sha }}" in jobs[job]
         assert "persist-credentials: false" in jobs[job]
@@ -52,6 +62,24 @@ def test_database_free_tests_run_as_complete_isolated_shards() -> None:
     assert "run: ./scripts/verify-lane-test" in body
     assert "mount -t tmpfs" in body
     assert "strategy:" not in workflow_jobs()["gate"]
+
+
+def test_database_free_tests_also_run_on_apple_silicon_macos() -> None:
+    jobs = workflow_jobs()
+    body = jobs["tests-macos"]
+    assert re.findall(r"(?m)^    runs-on: (.*)$", body) == ["macos-15"]
+    assert "fail-fast: false" in body
+    shards = re.findall(r"(?m)^        shard: \[(.*)\]$", body)
+    assert len(shards) == 1
+    assert [int(value) for value in shards[0].split(",")] == list(
+        range(1, len(shards[0].split(",")) + 1)
+    )
+    assert "AAS_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}" in body
+    assert re.search(r"(?m)^          AAS_TEST_WORKERS: [1-9][0-9]*$", body)
+    assert "run: ./scripts/verify-lane-test" in body
+    assert "AAS_TEST_DATABASE_URL" not in body
+    # PostgreSQL regression stays Linux-only.
+    assert re.findall(r"(?m)^    runs-on: (.*)$", jobs["database"]) == ["ubuntu-24.04"]
 
 
 def test_shards_publish_their_measured_durations() -> None:

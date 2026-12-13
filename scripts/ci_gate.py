@@ -52,6 +52,8 @@ def validate_selection(value: object, mode: str) -> dict[str, bool]:  # noqa: C9
         raise ValueError("invalid image selection")
     if bool(images) != jobs["container"] or any(jobs[name] is not True for name in REQUIRED_JOBS):
         raise ValueError("inconsistent image or required job selection")
+    if jobs["tests-macos"] != jobs["tests"]:
+        raise ValueError("database-free tests must run on Linux and macOS together")
     if mode == "release" and not all(jobs.values()):
         raise ValueError("release coverage is incomplete")
     return jobs

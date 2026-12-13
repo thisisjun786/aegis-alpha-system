@@ -10,8 +10,18 @@ import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
 
-JOBS = ("style", "types", "tests", "database", "package", "container", "docs", "security")
-CODE_JOBS = {"style", "types", "tests", "package"}
+JOBS = (
+    "style",
+    "types",
+    "tests",
+    "tests-macos",
+    "database",
+    "package",
+    "container",
+    "docs",
+    "security",
+)
+CODE_JOBS = {"style", "types", "tests", "tests-macos", "package"}
 REQUIRED_JOBS = frozenset({"docs", "security"})
 ARCHIVE_PREFIXES = (".re0/", "dev-notes/archive/", "devlog/_fin/")
 PROSE_FILES = {

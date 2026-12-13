@@ -68,7 +68,7 @@ macOS에서 일반 `fsync`는 드라이브 쓰기 캐시 플러시를 보장하�
 ### 열린 파일 기술자 읽기
 
 Linux의 `/proc/self/fd/N` 경로 대신 macOS에서는 `/dev/fd/N`으로 열린 파일 기술자를 읽는다.
-`src/aegis_alpha/data/pinned_prices.py`와 관련 테스트에 후속 구현으로 반영한다.
+`src/aegis_alpha/data/pinned_prices.py`와 관련 테스트가 이 경로를 쓴다.
 
 ### 검증 스크립트와 도구 이식
 
@@ -95,10 +95,11 @@ macOS에는 `PR_SET_CHILD_SUBREAPER`가 없어 fresh-CLI 감독기
 
 ## CI 정책
 
-후속 변경으로 GitHub-hosted `macos-15`(arm64) 비-DB 테스트 lane을 추가해 Linux lane과
-함께 필수 체크에 포함한다. PostgreSQL 기반 DB 테스트(`database` lane, 채택 시점 653건)는
-Linux lane 전용으로 유지한다. 이 결정은 [POLICY.md](../../POLICY.md)의 브랜치·게이트·머지
-정책을 바꾸지 않는다.
+GitHub-hosted `macos-15`(arm64) 비-DB 테스트 lane(`tests-macos`)이 Linux `tests` lane과
+같은 `scripts/verify-lane-test`를 파일 샤드로 실행한다. 집계기(`scripts/ci_gate.py`)는 두 lane을
+함께 필수로 요구하고, 비-DB 테스트가 한쪽 플랫폼에서만 선택되면 게이트를 실패시킨다.
+PostgreSQL 기반 DB 테스트(`database` lane, 채택 시점 653건)는 Linux lane 전용으로 유지한다.
+이 결정은 [POLICY.md](../../POLICY.md)의 브랜치·게이트·머지 정책을 바꾸지 않는다.
 
 ## 구현 상태와 범위 밖
 
@@ -106,8 +107,7 @@ accepted는 설계 채택을 뜻하며 전체 구현 완료나 대기 호스트 
 
 | 구분 | 항목 |
 | --- | --- |
-| 현재 구현 | 계산 예산 macOS 백엔드, Qveris 파일 `flock` 계정 잠금, `fstatfs` `MNT_LOCAL` 로컬 파일시스템 검사와 대소문자 비구분 APFS 수용, 검증 스크립트·도구 이식과 세션 기반 자손 누수 검사, macOS 내구성(`F_FULLFSYNC`, SQLite `PRAGMA fullfsync`/`checkpoint_fullfsync`) |
-| 후속 구현 | `/dev/fd/N` 열린 파일 기술자 읽기, GitHub-hosted `macos-15`(arm64) 비-DB CI lane 추가 |
+| 현재 구현 | 계산 예산 macOS 백엔드, Qveris 파일 `flock` 계정 잠금, `fstatfs` `MNT_LOCAL` 로컬 파일시스템 검사와 대소문자 비구분 APFS 수용, 검증 스크립트·도구 이식과 세션 기반 자손 누수 검사, macOS 내구성(`F_FULLFSYNC`, SQLite `PRAGMA fullfsync`/`checkpoint_fullfsync`), `/dev/fd/N` 열린 파일 기술자 읽기, GitHub-hosted `macos-15`(arm64) 비-DB CI lane |
 
 실제 운영 데이터 복구, 공급자 키 배치, 비공개 전략 저장소 이전과 Intel macOS 지원은 이
 결정의 범위 밖이다.

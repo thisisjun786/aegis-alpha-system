@@ -29,6 +29,7 @@ jobs:
       style: ${{ steps.select.outputs['style'] }}
       types: ${{ steps.select.outputs['types'] }}
       tests: ${{ steps.select.outputs['tests'] }}
+      tests-macos: ${{ steps.select.outputs['tests-macos'] }}
       database: ${{ steps.select.outputs['database'] }}
       package: ${{ steps.select.outputs['package'] }}
       container: ${{ steps.select.outputs['container'] }}
@@ -131,6 +132,33 @@ jobs:
           retention-days: 14
           overwrite: true
 
+  tests-macos:
+    needs: changes
+    if: needs.changes.outputs['tests-macos'] == 'true'
+    name: tests-macos (${{ matrix.shard }}/${{ strategy.job-total }})
+    # The same database-free lane on the Apple Silicon standby platform (decision 0018).
+    # Temporary stores stay on the runner's APFS disk, as on a standby host.
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+        with:
+          profile: full
+      - run: ./scripts/verify-lane-test
+        env:
+          AAS_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          # One worker per runner CPU; every macOS shard must use the same budget.
+          AAS_TEST_WORKERS: 3
+
+  # PostgreSQL regression runs on Linux only; macOS runs no `database` tests (decision 0018).
   database:
     needs: changes
     if: needs.changes.outputs['database'] == 'true'
@@ -210,7 +238,7 @@ jobs:
   gate:
     name: ${{ github.base_ref == 'main' && 'release-gate' || 'dev-gate' }}
     if: always()
-    needs: [changes, style, types, tests, database, package, container, docs, security]
+    needs: [changes, style, types, tests, tests-macos, database, package, container, docs, security]
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:

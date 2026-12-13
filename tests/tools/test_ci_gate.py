@@ -18,6 +18,7 @@ def needs_fixture(*, release: bool = False) -> dict[str, Need]:
         "style": release,
         "types": release,
         "tests": release,
+        "tests-macos": release,
         "database": release,
         "package": release,
         "container": release,
@@ -52,7 +53,18 @@ def test_docs_and_complete_release_pass() -> None:
 @pytest.mark.parametrize("state", ["failure", "cancelled", "skipped", None, "neutral"])
 @pytest.mark.parametrize(
     "job",
-    ["changes", "style", "types", "tests", "database", "package", "container", "docs", "security"],
+    [
+        "changes",
+        "style",
+        "types",
+        "tests",
+        "tests-macos",
+        "database",
+        "package",
+        "container",
+        "docs",
+        "security",
+    ],
 )
 def test_required_job_must_succeed(job: str, state: str | None) -> None:
     needs = needs_fixture(release=True)
@@ -63,7 +75,18 @@ def test_required_job_must_succeed(job: str, state: str | None) -> None:
 
 @pytest.mark.parametrize(
     "job",
-    ["changes", "style", "types", "tests", "database", "package", "container", "docs", "security"],
+    [
+        "changes",
+        "style",
+        "types",
+        "tests",
+        "tests-macos",
+        "database",
+        "package",
+        "container",
+        "docs",
+        "security",
+    ],
 )
 def test_missing_result_fails(job: str) -> None:
     needs = needs_fixture()
@@ -157,6 +180,20 @@ def test_release_cannot_exclude_database_or_image(job: str) -> None:
     needs[job]["result"] = "skipped"
     with pytest.raises(ValueError, match="release coverage is incomplete"):
         aggregate(needs, mode="release")
+
+
+@pytest.mark.parametrize(("linux", "macos"), [(True, False), (False, True)])
+def test_database_free_tests_cannot_skip_either_platform(*, linux: bool, macos: bool) -> None:
+    needs = needs_fixture()
+    outputs = needs["changes"]["outputs"]
+    value = json.loads(outputs["selection"])
+    for job, selected in (("tests", linux), ("tests-macos", macos)):
+        value["jobs"][job] = selected
+        outputs[job] = str(selected).lower()
+        needs[job]["result"] = "success" if selected else "skipped"
+    outputs["selection"] = json.dumps(value)
+    with pytest.raises(ValueError, match="Linux and macOS together"):
+        aggregate(needs, mode="dev")
 
 
 @pytest.mark.parametrize("state", ["failure", "cancelled", "neutral", None])
