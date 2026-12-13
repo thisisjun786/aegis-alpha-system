@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
+from aegis_alpha import durability
 from aegis_alpha.data.descriptor_tree import DescriptorTree
 from aegis_alpha.data.serialization import canonical_json_bytes
 
@@ -50,7 +51,7 @@ def publish_bytes(path: Path, content: bytes) -> bool:
                 created = True
                 handle.write(content)
                 handle.flush()
-                os.fsync(handle.fileno())
+                durability.fsync(handle.fileno())
             try:
                 os.link(
                     temporary,

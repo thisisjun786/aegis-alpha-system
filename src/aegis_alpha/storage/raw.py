@@ -7,6 +7,7 @@ import os
 import uuid
 from pathlib import Path
 
+from aegis_alpha import durability
 from aegis_alpha.data.descriptor_tree import DescriptorTree
 from aegis_alpha.storage.locks import private_directory
 from aegis_alpha.storage.paths import private_source_file as private_file
@@ -40,7 +41,7 @@ def put_raw_file(root: Path, source_path: Path) -> tuple[str, str, int]:
                 if before.st_size != size or not same_private_file(before, after):
                     raise ValueError("raw snapshot changed while copying")
                 destination.flush()
-                os.fsync(destination.fileno())
+                durability.fsync(destination.fileno())
             value = digest.hexdigest()
             relative = value[:2] + "/" + value
             target.mkdir(value[:2], exist_ok=True)
@@ -77,7 +78,7 @@ def put_raw(root: Path, payload: bytes) -> tuple[str, str, int]:
         with tree.binary_writer(temporary, exclusive=True) as handle:
             handle.write(payload)
             handle.flush()
-            os.fsync(handle.fileno())
+            durability.fsync(handle.fileno())
         try:
             # link is atomic and fails if the final name already exists.
             try:

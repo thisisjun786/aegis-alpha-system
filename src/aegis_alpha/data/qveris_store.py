@@ -12,6 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Self
 
+from aegis_alpha import durability
 from aegis_alpha.data.descriptor_tree import DescriptorTree
 from aegis_alpha.data.qveris_contracts import (
     MAX_RESPONSE_BYTES,
@@ -228,7 +229,7 @@ class QverisStore(AbstractContextManager["QverisStore"]):
             with directory.binary_writer(temp, exclusive=True) as handle:
                 handle.write(payload)
                 handle.flush()
-                os.fsync(handle.fileno())
+                durability.fsync(handle.fileno())
             try:
                 os.link(
                     temp,

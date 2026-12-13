@@ -22,6 +22,7 @@ from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 from typing import IO, Protocol, cast
 
+from aegis_alpha import durability
 from aegis_alpha.data.descriptor_tree import DescriptorTree
 from aegis_alpha.data.sec_evidence import open_directory, publish_bytes, read_bytes
 from aegis_alpha.data.sec_transport import assert_user_agent_absent, validate_user_agent
@@ -199,7 +200,7 @@ def _receive(
                 digest.update(chunk)
         finally:
             handle.flush()
-            os.fsync(handle.fileno())
+            durability.fsync(handle.fileno())
     if expected is not None and size != expected:
         raise BulkError("SEC bulk response length mismatch")
     return digest.hexdigest(), size

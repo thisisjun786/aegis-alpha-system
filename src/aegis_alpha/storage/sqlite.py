@@ -22,6 +22,12 @@ CREATE TABLE schema_migrations (
 """
 
 
+def flush_through_drive_cache(connection: sqlite3.Connection) -> None:
+    """Request F_FULLFSYNC for SQLite commits and WAL checkpoints on macOS."""
+    connection.execute("PRAGMA fullfsync=ON")
+    connection.execute("PRAGMA checkpoint_fullfsync=ON")
+
+
 def connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     """Open a private regular file without silently creating a missing read store."""
     from aegis_alpha.data.descriptor_tree import DescriptorTree  # noqa: PLC0415
@@ -62,6 +68,7 @@ def connect(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
             connection.execute("PRAGMA query_only=ON")
         else:
             connection.execute("PRAGMA synchronous=FULL")
+            flush_through_drive_cache(connection)
     except BaseException:
         connection.close()
         raise

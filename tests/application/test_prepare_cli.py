@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from aegis_alpha import durability
 from aegis_alpha.application import prepare_cli
 from aegis_alpha.application.backtest_prepare import (
     PreparedBacktest,
@@ -316,7 +317,7 @@ def test_partial_sealing_never_claims_success(
     parent.mkdir()
     output = parent / "envelope.json"
     sidecar = parent / "envelope.json.preparation.json"
-    sync = os.fsync
+    sync = durability.fsync
     writes = []
 
     def fsync(descriptor: int) -> None:
@@ -339,7 +340,7 @@ def test_partial_sealing_never_claims_success(
     def fail_directory(_tree: DescriptorTree, _relative: str = ".") -> None:
         raise OSError("injected directory fsync failure")
 
-    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(durability, "fsync", fsync)
     if fault == "directory_fsync":
         monkeypatch.setattr(DescriptorTree, "fsync_directory", fail_directory)
     assert main(arguments(home, request, output)) == 1

@@ -9,10 +9,12 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from aegis_alpha import durability
 from aegis_alpha.data.descriptor_tree import DescriptorTree, DescriptorTreeError
 from aegis_alpha.storage.locks import private_directory, private_file, require_outside_checkout
 from aegis_alpha.storage.market import budgeted
 from aegis_alpha.storage.paths import DEFAULT_PATHS, load_paths, read_json, resolve_home
+from aegis_alpha.storage.sqlite import flush_through_drive_cache
 from aegis_alpha.storage.verification import verify_workspace
 from aegis_alpha.storage.workspace import Workspace, open_workspace, write_json
 
@@ -63,7 +65,7 @@ def _copy_file(source: Path, target: Path) -> dict[str, object]:
                 hasher.update(chunk)
                 size += len(chunk)
             writer.flush()
-            os.fsync(writer.fileno())
+            durability.fsync(writer.fileno())
         destination.fsync_directory()
     return {"size_bytes": size, "sha256": hasher.hexdigest()}
 
@@ -191,6 +193,7 @@ def backup_workspace(
         os.close(descriptor)
         destination = sqlite3.connect(path)
         try:
+            flush_through_drive_cache(destination)
             connection.backup(destination)
         finally:
             destination.close()

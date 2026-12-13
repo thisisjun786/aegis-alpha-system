@@ -12,7 +12,6 @@ import calendar
 import hashlib
 import json
 import math
-import os
 import re
 import time
 import uuid
@@ -23,6 +22,7 @@ from fractions import Fraction
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
+from aegis_alpha import durability
 from aegis_alpha.compute_resources import ComputeBudget, ComputeResourceError
 from aegis_alpha.data.descriptor_tree import DescriptorTree
 from aegis_alpha.data.serialization import canonical_json_bytes, content_sha256
@@ -565,7 +565,7 @@ def _seal(workspace: Workspace, run_id: str, name: str, raw: bytes) -> str:
             with tree.binary_writer(relative, exclusive=True) as handle:
                 handle.write(raw)
                 handle.flush()
-                os.fsync(handle.fileno())
+                durability.fsync(handle.fileno())
             tree.fsync_directory(run_id)
         with tree.binary_reader(relative, require_single_link=True) as handle:
             stored = handle.read(len(raw) + 1)

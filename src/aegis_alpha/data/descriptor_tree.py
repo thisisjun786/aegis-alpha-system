@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Self
 
+from aegis_alpha import durability
+
 if TYPE_CHECKING:
     from aegis_alpha.data.data_root import BoundDataPath, DataRootCapability
 
@@ -397,11 +399,11 @@ class DescriptorTree(AbstractContextManager["DescriptorTree"]):
                     dir_fd=parent,
                 )
                 _write_all(descriptor, payload)
-                os.fsync(descriptor)
+                durability.fsync(descriptor)
                 os.close(descriptor)
                 descriptor = None
                 os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
-                os.fsync(parent)
+                durability.fsync(parent)
             except OSError as error:
                 raise DescriptorTreeError(f"atomic descriptor write failed: {relative}") from error
             finally:
@@ -414,13 +416,13 @@ class DescriptorTree(AbstractContextManager["DescriptorTree"]):
     def fsync_file(self, relative: str | os.PathLike[str]) -> None:
         descriptor = self._open_regular_fd(relative, os.O_RDONLY)
         try:
-            os.fsync(descriptor)
+            durability.fsync(descriptor)
         finally:
             os.close(descriptor)
 
     def fsync_directory(self, relative: str | os.PathLike[str] = ".") -> None:
         with self.open_directory(relative) as descriptor:
-            os.fsync(descriptor)
+            durability.fsync(descriptor)
 
     def unlink(self, relative: str | os.PathLike[str], *, missing_ok: bool = False) -> None:
         with self._parent(relative) as (parent, name):
@@ -469,7 +471,7 @@ class DescriptorTree(AbstractContextManager["DescriptorTree"]):
                     src_dir_fd=source_parent,
                     dst_dir_fd=target_parent,
                 )
-                os.fsync(target_parent)
+                durability.fsync(target_parent)
             except OSError as error:
                 raise DescriptorTreeError("descriptor-relative rename failed") from error
 
@@ -515,7 +517,7 @@ class DescriptorTree(AbstractContextManager["DescriptorTree"]):
                         f"visible owned tree was replaced during cleanup: {relative}"
                     )
                 os.rmdir(name, dir_fd=parent)
-                os.fsync(parent)
+                durability.fsync(parent)
             finally:
                 os.close(target)
 
@@ -541,7 +543,7 @@ class DescriptorTree(AbstractContextManager["DescriptorTree"]):
                     os.close(child)
             else:
                 os.unlink(name, dir_fd=descriptor)
-        os.fsync(descriptor)
+        durability.fsync(descriptor)
 
 
 class NorgateRuntimeIO(AbstractContextManager["NorgateRuntimeIO"]):

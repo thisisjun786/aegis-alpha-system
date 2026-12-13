@@ -27,6 +27,7 @@ from aegis_alpha.storage.locks import private_directory, require_outside_checkou
 from aegis_alpha.storage.market import budgeted
 from aegis_alpha.storage.paths import DEFAULT_PATHS, read_json, resolve_home
 from aegis_alpha.storage.source_library_schema import quoted
+from aegis_alpha.storage.sqlite import flush_through_drive_cache
 from aegis_alpha.storage.verification import verify_workspace
 from aegis_alpha.storage.workspace import open_workspace, write_json
 
@@ -64,6 +65,7 @@ def _sqlite(connection: sqlite3.Connection, target: Path) -> None:
     os.close(descriptor)
     destination = sqlite3.connect(target)
     try:
+        flush_through_drive_cache(destination)
         connection.backup(destination)
         destination.execute("VACUUM")
     finally:

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import pyarrow.parquet as pq
 
+from aegis_alpha import durability
 from aegis_alpha.data.contracts import DatasetManifest, Eligibility, QualityStatus, SourceSnapshot
 from aegis_alpha.data.descriptor_tree import DescriptorTree
 from aegis_alpha.data.fred_alfred_normalize import DATASET_VERSION
@@ -67,7 +68,7 @@ def publish_evidence(destination: Path, content: bytes) -> None:
                 handle.write(content)
                 handle.flush()
                 os.fchmod(handle.fileno(), 0o444)
-                os.fsync(handle.fileno())
+                durability.fsync(handle.fileno())
             try:
                 os.link(
                     temporary,

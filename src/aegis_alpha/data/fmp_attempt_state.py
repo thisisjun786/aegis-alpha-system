@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import assert_never, cast
 
+from aegis_alpha import durability
 from aegis_alpha.data.fmp_attempt_provenance import load_attempt_provenance
 from aegis_alpha.data.fmp_rate_types import RateResumeState, reconcile_request_states
 from aegis_alpha.data.fmp_symbol_observation import (
@@ -332,7 +333,7 @@ def _replace_latest_attempt(path: Path, payload: bytes) -> None:
         with temporary.open("xb") as stream:
             stream.write(payload)
             stream.flush()
-            os.fsync(stream.fileno())
+            durability.fsync(stream.fileno())
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
