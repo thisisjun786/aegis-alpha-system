@@ -110,6 +110,14 @@ Every pass also reports ``standing_unresolved``: per dataset, the sources whose 
 persisted records alone (``promote.unresolved`` stays the datasets this pass recorded). The
 US daily price entry also counts its waiting rows by reason, symbol class and disposition,
 judged now from the registry and the US lists (``us_symbols.unresolved_breakdown``).
+
+A pass reports where its time went without reading anything more. ``source_timings`` lists,
+in the order they ran, each planned source's dataset, source, table, why it was planned
+(``new``, or the ``replanned_waiting`` reason), status, step count, wall seconds, the rows
+its steps staged from the source (``rows_read``, the steps' ``source_rows``) and the delta
+rows of its published steps (``rows_written``). ``phase_seconds`` splits the pass into
+``routes`` (every route, the sources' seconds included), ``standing_unresolved`` and
+``unmapped``. Times never change what a pass promotes or records.
 """
 
 from __future__ import annotations
@@ -117,6 +125,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from bisect import bisect_left, bisect_right
 from calendar import monthrange
 from contextlib import contextmanager
@@ -604,6 +613,7 @@ class DatasetRun:
     sources: list[dict[str, object]] = field(default_factory=list)
     skipped: dict[str, int] = field(default_factory=dict)
     replanned: dict[str, int] = field(default_factory=dict)
+    timings: list[dict[str, object]] = field(default_factory=list)
 
     def report(self) -> dict[str, object]:
         return {
@@ -1256,6 +1266,29 @@ def _promote_source(  # noqa: PLR0913 -- one source's steps and the run's inputs
     return {**outcome, "status": status, "steps": results}
 
 
+def _source_timing(
+    run: DatasetRun, item: Candidate, reason: str, result: Mapping[str, object], seconds: float
+) -> dict[str, object]:
+    """One ``source_timings`` entry, from counters the source's step reports already hold."""
+    steps = cast("list[dict[str, object]]", result["steps"])
+    written = 0
+    for step in steps:
+        operations = step.get("operations")
+        if step.get("published") and isinstance(operations, dict):
+            written += sum(int(count) for count in operations.values())
+    return {
+        "dataset_id": run.dataset_id,
+        "source_id": item.pin["source_id"],
+        "table": item.pin["table"],
+        "reason": reason,
+        "status": result["status"],
+        "steps": len(steps),
+        "seconds": seconds,
+        "rows_read": sum(int(cast("int", step.get("source_rows") or 0)) for step in steps),
+        "rows_written": written,
+    }
+
+
 def promote_datasets(  # noqa: PLR0913 -- the pass's explicit inputs
     workspace: Workspace,
     *,
@@ -1314,6 +1347,7 @@ def _promote_datasets(  # noqa: PLR0913 -- the pass's explicit inputs
     evaluate: bool,
     start: Collection[str],
 ) -> dict[str, object]:
+    began = time.perf_counter()
     identities = SharedInputs(workspace)
     try:
         runs = _promote_routes(
@@ -1330,6 +1364,11 @@ def _promote_datasets(  # noqa: PLR0913 -- the pass's explicit inputs
         )
     finally:
         identities.close()
+    routed = time.perf_counter()
+    standing = standing_unresolved(workspace)
+    stood = time.perf_counter()
+    unmapped_tables = unmapped(workspace)
+    ended = time.perf_counter()
     refused = [run.dataset_id for run in runs if run.status == "refused"]
     unresolved = sorted({run.dataset_id for run in runs for item in run.sources
                          if item["status"] == UNRESOLVED})  # fmt: skip
@@ -1346,9 +1385,15 @@ def _promote_datasets(  # noqa: PLR0913 -- the pass's explicit inputs
             "sources": sum(reasons.values()),
             "reasons": dict(sorted(reasons.items())),
         },
-        "standing_unresolved": standing_unresolved(workspace),
-        "unmapped": unmapped(workspace),
+        "standing_unresolved": standing,
+        "unmapped": unmapped_tables,
         "provider_calls": 0,
+        "source_timings": [timing for run in runs for timing in run.timings],
+        "phase_seconds": {
+            "routes": round(routed - began, 3),
+            "standing_unresolved": round(stood - routed, 3),
+            "unmapped": round(ended - stood, 3),
+        },
     }
 
 
@@ -1405,6 +1450,7 @@ def _promote_routes(  # noqa: PLR0913 -- the pass's explicit inputs
                 continue
             lists = None if route.context is None or not pending else route.context(workspace)
             for item in pending:
+                began = time.perf_counter()
                 result = _promote_source(
                     workspace,
                     run,
@@ -1419,6 +1465,9 @@ def _promote_routes(  # noqa: PLR0913 -- the pass's explicit inputs
                     evaluate=evaluate,
                     context=() if lists is None else lists(item),
                 )
+                seconds = round(time.perf_counter() - began, 3)
+                reason = waiting.get((item.pin["source_id"], item.pin["table"]), "new")
+                run.timings.append(_source_timing(run, item, reason, result, seconds))
                 run.sources.append(result)
                 if result["status"] == "refused":
                     run.status = "refused"

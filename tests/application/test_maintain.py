@@ -347,6 +347,8 @@ def test_two_daily_runs_continue_every_chain_and_repeat_nothing(tmp_path: Path) 
     second = world.run()
     assert second["exit_code"] == 0, second["failed_stages"]
     stages = cast("dict[str, dict[str, object]]", second["stages"])
+    # SEC, FRED, FX and price sources each report the rows their generations hold.
+    _timings_match_the_catalog(world.home, stages["promote"])
     assert stages["qveris"]["provider_calls"] == 1
     assert stages["qveris"]["covered"] == 2
     with open_workspace(world.home) as ws:
@@ -736,6 +738,67 @@ def test_new_kr_listings_advance_identity_and_every_kr_chain(tmp_path: Path) -> 
     assert world.qveris.execute_count == executed
     with open_workspace(world.home) as ws:
         assert {name: _head(ws, name) for name in heads} == state
+
+
+def test_the_report_times_each_promoted_source_and_each_identity_step(tmp_path: Path) -> None:
+    world = KrWorld(tmp_path)
+    first = world.run()
+    snapshot = cast("dict[str, dict[str, object]]", first["stages"])["identity"]["snapshot"]
+    with open_workspace(world.home, writable=True, strategy_write=True) as ws:
+        _kr_cutover(ws, cast("dict[str, str]", snapshot))
+    world.clock.advance(days=1)
+    world.codes["000777"] = "000077707"
+    world.listings.append(("합성신규", "000777", "2026-09-16"))
+    world._kind()  # noqa: SLF001 -- the fake's next answers
+    world.qveris.rows = {**world.qveris.rows, **_kr_rows([WED], ["000101", "000777"]),
+                         **_symbol_lists(world.codes)}  # fmt: skip
+    report = world.run()
+    assert report["exit_code"] == 0, report["failed_stages"]
+    stored = json.loads((world.home / "runtime" / "maintain-report.json").read_text())
+    assert stored["stages"] == json.loads(json.dumps(report["stages"]))
+    stages = cast("dict[str, dict[str, object]]", stored["stages"])
+
+    # New KR lists rebuild the KR registry; no US list is linked, so no US build runs.
+    steps = cast("dict[str, float]", stages["identity"]["step_seconds"])
+    assert set(steps) == {"kr_sources", "kr_build", "kr_register", "us_sources", "snapshot"}
+    assert all(value >= 0 for value in steps.values())
+
+    timings = _timings_match_the_catalog(world.home, stages["promote"])
+    assert {item["reason"] for item in timings} == {"new"}
+    assert any(item["rows_written"] for item in timings)
+
+
+def _timings_match_the_catalog(home: Path, promote: dict[str, object]) -> list[dict[str, object]]:
+    """The pass's ``source_timings``, checked against its sources and the catalog: one per
+    planned source in run order, and the rows each wrote are those of the generations it
+    published (``dataset_versions.row_count``)."""
+    timings = cast("list[dict[str, object]]", promote["source_timings"])
+    sources = [
+        (run, source)
+        for run in cast("list[dict[str, object]]", promote["datasets"])
+        for source in cast("list[dict[str, object]]", run["sources"])
+    ]
+    assert [(item["dataset_id"], item["source_id"], item["status"], item["steps"])
+            for item in timings] == [
+        (run["dataset_id"], source["source_id"], source["status"],
+         len(cast("list[object]", source["steps"])))
+        for run, source in sources
+    ]  # fmt: skip
+    assert all(cast("float", item["seconds"]) >= 0 for item in timings)
+    assert all(cast("int", item["rows_read"]) > 0 for item in timings)
+    with open_workspace(home) as ws:
+        written = [
+            sum(
+                int(ws.state.execute("SELECT row_count FROM dataset_versions "
+                                     "WHERE generation_id=?", (step["generation_id"],)
+                                     ).fetchone()[0])
+                for step in cast("list[dict[str, object]]", source["steps"])
+                if step.get("published")
+            )
+            for _, source in sources
+        ]  # fmt: skip
+    assert [item["rows_written"] for item in timings] == written
+    return timings
 
 
 def test_warned_kr_bulk_days_continue_a_history_only_chain_and_the_store_verifies(

@@ -33,6 +33,7 @@ from aegis_alpha.storage.workspace import Workspace, initialize, open_workspace
 
 if TYPE_CHECKING:
     from aegis_alpha.compute_resources import ComputeBudget
+from tests.storage.elapsed_support import SteppedClock
 from tests.storage.promotion_support import (
     PARTIAL,
     add_bulk_source,
@@ -113,6 +114,68 @@ def test_new_sources_continue_the_chain_from_the_template(ws: Workspace) -> None
     repeated = again[("prices.kr.eodhd", "eodhd.bars@1")]
     assert (repeated["status"], repeated["sources"]) == ("current", [])
     assert cast("dict[str, int]", repeated["skipped"])["done"] == 2
+
+
+def test_a_plan_and_its_apply_time_each_source_with_the_rows_it_read_and_wrote(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = add_source(ws, [bar("AAA.KO", DAY1, 100.0, retrieved=at("2026-09-14T08:00:00"))],
+                       tag="day1", linked=at("2026-09-14T09:00:00"))  # fmt: skip
+    identity = register_symbols(ws, first["source_id"])
+    template = spec([first], identity, partition={"from": DAY1.isoformat(), "to": DAY2.isoformat()})
+    promote(ws, *template, apply=True)
+    second = add_source(
+        ws,
+        [bar("AAA.KO", DAY2, 101.0, retrieved=at("2026-09-15T08:00:00")),
+         bar("BBB.KQ", DAY2, 50.0, retrieved=at("2026-09-15T08:00:00")),
+         bar("AAA.KO", DAY3, 102.0, retrieved=at("2026-09-16T08:00:00"))],
+        tag="days", linked=at("2026-09-15T09:00:00"),
+    )  # fmt: skip
+    timed = {"dataset_id": "prices.kr.eodhd", "table": "bars", "reason": "new", "steps": 1}
+
+    def untimed(report: dict[str, object]) -> list[dict[str, object]]:
+        timings = cast("list[dict[str, object]]", report["source_timings"])
+        assert all(cast("float", item["seconds"]) >= 0 for item in timings)
+        return [{key: value for key, value in item.items() if key != "seconds"}
+                for item in timings]  # fmt: skip
+
+    listed = promote_datasets(ws, apply=False, now_us=1, routes=[ROUTE], evaluate=False)
+    # A plan that only lists its steps plans no promotion: it reads and writes no row.
+    assert untimed(listed) == [
+        {**timed, "source_id": first["source_id"], "status": "planned", "rows_read": 0,
+         "rows_written": 0},
+        {**timed, "source_id": second["source_id"], "status": "planned", "rows_read": 0,
+         "rows_written": 0},
+    ]  # fmt: skip
+    planned = promote_datasets(ws, apply=False, now_us=1, routes=[ROUTE])
+    # A plan writes nothing, whatever its delta holds.
+    assert untimed(planned) == [
+        {**timed, "source_id": first["source_id"], "status": "planned", "rows_read": 1,
+         "rows_written": 0},
+        {**timed, "source_id": second["source_id"], "status": "planned", "rows_read": 3,
+         "rows_written": 0},
+    ]  # fmt: skip
+    assert set(cast("dict[str, float]", planned["phase_seconds"])) == {
+        "routes", "standing_unresolved", "unmapped"}  # fmt: skip
+    clock = SteppedClock()
+    with monkeypatch.context() as patched:
+        patched.setattr(maintain_promotion, "time", clock)
+        for name, seconds in (("promote", 2.0), ("standing_unresolved", 4.0), ("unmapped", 8.0)):
+            patched.setattr(maintain_promotion, name,
+                            clock.charging(seconds, getattr(maintain_promotion, name)))  # fmt: skip
+        applied = promote_datasets(ws, apply=True, now_us=2, routes=[ROUTE])
+    # Each source holds its own step's time, and the routes phase holds both sources'.
+    assert [item["seconds"] for item in cast("list[dict[str, object]]",
+                                             applied["source_timings"])] == [2.0, 2.0]  # fmt: skip
+    assert applied["phase_seconds"] == {"routes": 4.0, "standing_unresolved": 4.0,
+                                        "unmapped": 8.0}  # fmt: skip
+    assert untimed(applied) == [
+        {**timed, "source_id": first["source_id"], "status": "unchanged", "rows_read": 1,
+         "rows_written": 0},
+        {**timed, "source_id": second["source_id"], "status": "promoted", "rows_read": 3,
+         "rows_written": 3},
+    ]  # fmt: skip
+    assert untimed(promote_datasets(ws, apply=True, now_us=3, routes=[ROUTE])) == []
 
 
 def test_a_route_without_a_head_or_template_reports_and_starts_nothing(ws: Workspace) -> None:

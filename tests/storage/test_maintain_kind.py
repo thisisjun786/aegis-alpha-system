@@ -15,12 +15,13 @@ from typing import cast
 
 import pytest
 
-from aegis_alpha.storage import maintain_identity
+from aegis_alpha.storage import identity, kr_identity, maintain_identity, us_symbols
 from aegis_alpha.storage.identity import decode_registry, register_identities, snapshot_identities
 from aegis_alpha.storage.kr_identity import build_from_workspace, eodhd_unit, import_unit, kind_unit
 from aegis_alpha.storage.maintain_promotion import ROUTES, promote_datasets, unmapped
 from aegis_alpha.storage.promotion.engine import promote
 from aegis_alpha.storage.workspace import Workspace, initialize, open_workspace
+from tests.storage.elapsed_support import SteppedClock
 from tests.storage.kr_identity_support import (
     commit_legacy_kind_listing,
     eodhd_job,
@@ -142,6 +143,26 @@ def test_a_kind_chain_continues_with_the_mapper_of_its_latest_generation(ws: Wor
     assert (run["mapper"], run["status"]) == ("kind.industry@2", "advanced")
     assert _sources(run) == [(third["source_id"], "unchanged"), (fourth["source_id"], "promoted")]
     assert _head_mapper(ws) == "kind.industry@2"
+
+
+def test_the_identity_stage_times_each_kr_step_by_its_own_calls(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _kind(ws, "2026-09-06")
+    import_unit(ws, eodhd_unit(*eodhd_job([symbol(CODE, isin("710000100"))])))
+    clock = SteppedClock()
+    monkeypatch.setattr(maintain_identity, "time", clock)
+    for owner, name, seconds in ((us_symbols, "list_sources", 1.0),
+                                 (kr_identity, "build_from_workspace", 2.0),
+                                 (identity, "register_identities", 4.0),
+                                 (identity, "snapshot_identities", 8.0)):  # fmt: skip
+        monkeypatch.setattr(owner, name, clock.charging(seconds, getattr(owner, name)))
+    report = maintain_identity.advance(ws, apply=True, now_us=2)
+    assert cast("dict[str, object]", report["registry"])["inputs"] == {
+        "eodhd": 1, "kind": 1, "dart": 0}  # fmt: skip
+    # No US list is linked, so the US build and registration are skipped and absent.
+    assert report["step_seconds"] == {"kr_sources": 1.0, "kr_build": 2.0, "kr_register": 4.0,
+                                      "us_sources": 1.0, "snapshot": 8.0}  # fmt: skip
 
 
 def test_legacy_shaped_kind_listings_are_skipped_and_reported(ws: Workspace) -> None:

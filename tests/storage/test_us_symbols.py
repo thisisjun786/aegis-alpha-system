@@ -16,7 +16,8 @@ from typing import cast
 
 import pytest
 
-from aegis_alpha.storage import maintain_identity, maintain_promotion
+from aegis_alpha.storage import identity as identity_registry
+from aegis_alpha.storage import maintain_identity, maintain_promotion, us_symbols
 from aegis_alpha.storage.identity import (
     mint_instrument,
     parse_registry,
@@ -49,6 +50,7 @@ from aegis_alpha.storage.us_symbols import (
     symbol_class,
 )
 from aegis_alpha.storage.workspace import Workspace, initialize, open_workspace
+from tests.storage.elapsed_support import SteppedClock
 from tests.storage.kr_identity_support import bad_check_digit, eodhd_job, isin, symbol
 from tests.storage.promotion_support import add_source, at, bar, spec
 
@@ -852,6 +854,65 @@ def test_an_unpartitioned_waiting_source_is_planned_again_only_for_a_claim_over_
     # Friday's claim is two New York days on: nothing is planned again.
     assert (_run(later)["status"], _run(later)["sources"]) == ("current", [])
     assert later["replanned_waiting"] == none
+
+
+def _untimed(report: dict[str, object]) -> list[dict[str, object]]:
+    """The pass's ``source_timings`` without their seconds, once each is checked."""
+    timings = cast("list[dict[str, object]]", report["source_timings"])
+    seconds = [cast("float", item["seconds"]) for item in timings]
+    assert all(isinstance(value, float) and value >= 0 for value in seconds), seconds
+    phases = cast("dict[str, float]", report["phase_seconds"])
+    assert set(phases) == {"routes", "standing_unresolved", "unmapped"}
+    assert all(isinstance(value, float) and value >= 0 for value in phases.values()), phases
+    # Every source runs inside the routes phase; each value is rounded to a millisecond.
+    assert sum(seconds) <= phases["routes"] + 0.001 * (len(seconds) + 1)
+    return [{key: value for key, value in item.items() if key != "seconds"} for item in timings]
+
+
+def test_the_reports_time_each_planned_source_and_each_identity_step(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _bars(ws, TUE, "AAA.US")
+    cutover = _register_base(ws, first["source_id"])
+    template = spec([first], cutover, dataset="prices.us.eodhd", decimals=FLOATS,
+                    rules={"available_at_us": DAY_RULE, "revision_known_at_us": DAY_RULE},
+                    mapper={"name": "eodhd.bars@1", "args": {"timezone": NEW_YORK}})  # fmt: skip
+    assert promote(ws, *template, apply=True)["published"] is True
+    waiting = _bars(ws, WED, "AAA.US", "NEW.US")
+    timed = {"dataset_id": "prices.us.eodhd", "table": "bars", "steps": 1}
+    held = promote_datasets(ws, apply=True, now_us=10, routes=[ROUTE], identity=cutover)
+    # The operator's source is planned once and unchanged; Wednesday's two rows wait.
+    assert _untimed(held) == [
+        {**timed, "source_id": first["source_id"], "reason": "new", "status": "unchanged",
+         "rows_read": 1, "rows_written": 0},
+        {**timed, "source_id": waiting["source_id"], "reason": "new", "status": "unresolved",
+         "rows_read": 2, "rows_written": 0},
+    ]  # fmt: skip
+
+    _import_list(ws, WED, [_row("AAA", ISIN_A), _row("NEW", None)])
+    clock = SteppedClock()
+    with monkeypatch.context() as patched:
+        patched.setattr(maintain_identity, "time", clock)
+        for owner, name, seconds in ((us_symbols, "list_sources", 1.0),
+                                     (us_symbols, "build_from_workspace", 2.0),
+                                     (identity_registry, "register_identities", 4.0),
+                                     (identity_registry, "snapshot_identities", 8.0)):  # fmt: skip
+            patched.setattr(owner, name, clock.charging(seconds, getattr(owner, name)))
+        advanced = maintain_identity.advance(ws, apply=True, now_us=_now())
+    # Each step holds the time of its own calls. No KR source is new, so the KR build and
+    # registration are skipped and absent; the KR step reads the US lists to leave them out.
+    assert advanced["step_seconds"] == {"kr_sources": 1.0, "us_sources": 1.0, "us_build": 2.0,
+                                        "us_register": 4.0, "snapshot": 8.0}  # fmt: skip
+    snapshot = cast("dict[str, str]", advanced["snapshot"])
+    covered = promote_datasets(ws, apply=True, now_us=20, routes=[ROUTE], identity=snapshot)
+    # Planned again for the claim over its date: AAA's row is written, NEW still waits.
+    assert _untimed(covered) == [
+        {**timed, "source_id": waiting["source_id"], "reason": "scoped_key_changed",
+         "status": "unresolved", "rows_read": 2, "rows_written": 1},
+    ]  # fmt: skip
+    quiet = maintain_identity.advance(ws, apply=True, now_us=_now())
+    assert set(cast("dict[str, float]", quiet["step_seconds"])) == {
+        "kr_sources", "us_sources", "snapshot"}  # fmt: skip
 
 
 def _scoped_v1(members: KeyMembers, first: date, stop: date) -> str:

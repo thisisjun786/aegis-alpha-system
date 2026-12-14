@@ -1673,6 +1673,35 @@ identity 단계는 그 목록의 행을 등록된 FMP ISIN으로 Norgate 상품�
 
 위 값은 형식 예시일 뿐 측정값이 아니다.
 
+**`promote`와 `identity`의 소요 시간.** 두 단계는 시간이 어디에 쓰였는지를 덧붙인 필드로 남긴다. 기존 키,
+종료 코드, 승격과 등록 결과는 바뀌지 않고, 시간을 재려고 저장소를 더 읽지 않는다. 초는 벽시계 시간이고 밀리초로
+반올림한다. `promote.source_timings`는 이번 실행이 계획한 원천마다 실행 순서대로 한 항목이다.
+
+| 필드 | 뜻 |
+| --- | --- |
+| `dataset_id`, `source_id`, `table` | 원천 키 |
+| `reason` | 계획한 이유. 새 원천은 `new`, 앞선 `unresolved` 기록이 다시 계획된 원천은 `replanned_waiting`의 이유(`key_changed`·`scoped_key_changed`·`no_identity`) |
+| `status` | 그 원천 항목의 `status` |
+| `steps` | 단계 수 |
+| `seconds` | 그 원천의 모든 단계(spec 작성, 계획·적용, 기록)에 걸린 초 |
+| `rows_read` | 단계들이 원천에서 올린 행 수(단계 보고의 `source_rows` 합) |
+| `rows_written` | 게시된 단계 delta의 행 수(`operations` 합). 계획만 했거나 빈 delta면 0 |
+
+`promote.phase_seconds`는 단계 전체를 `routes`(모든 route, 원천들의 초 포함), `standing_unresolved`,
+`unmapped`로 나눈다. `identity.step_seconds`는 실행한 단계마다의 초다. 단계는 `kr_sources`(snapshot·연결·KR
+원천 찾기), `kr_build`, `kr_register`, `us_sources`, `us_build`, `us_register`, `snapshot` 순으로 돌고, 건너뛴
+단계는 키가 없다.
+
+```json
+"source_timings": [{"dataset_id": "prices.us.eodhd", "source_id": "qveris-bulk-...", "table": "rows",
+  "reason": "scoped_key_changed", "status": "unresolved", "steps": 1, "seconds": 12.481,
+  "rows_read": 48210, "rows_written": 310}],
+"phase_seconds": {"routes": 640.2, "standing_unresolved": 21.7, "unmapped": 3.1},
+"step_seconds": {"kr_sources": 0.8, "us_sources": 0.2, "us_build": 410.5, "us_register": 2.3, "snapshot": 1.1}
+```
+
+위 값도 형식 예시일 뿐 측정값이 아니다.
+
 **보고의 `heads` 단계.** `datasets`는 dataset마다 head와 watermark에 더해 데이터 신선도를 싣는다. watermark의
 `through_us`는 가장 늦은 수집(ingestion) 시각이지 데이터가 어디까지 왔는지가 아니므로, 정체된 dataset도 최신처럼
 보인다. 신선도 필드가 그 차이를 드러낸다. 카탈로그 dataset 중 committed 버전이 없는 것도 `version`·`sequence`가

@@ -125,10 +125,18 @@ def run(
                             start=start)  # fmt: skip
 
 
+TIMING_KEYS = frozenset({"source_timings", "phase_seconds"})
+
+
 def published(ws: Workspace, reports: list[dict[str, object]]) -> dict[str, object]:
     """What the passes published and recorded: their reports (specs, generations, outcomes and
     unresolved counts per step), the catalog with its manifest hashes, the quality checks and
-    the rows."""
+    the rows. The pass's wall times (``source_timings``, ``phase_seconds``) vary per run and
+    are left out."""
+    timeless = [
+        {key: value for key, value in report.items() if key not in TIMING_KEYS}
+        for report in reports
+    ]
     versions = ws.state.execute(
         "SELECT * FROM dataset_versions ORDER BY dataset_id, sequence"
     ).fetchall()
@@ -146,7 +154,7 @@ def published(ws: Workspace, reports: list[dict[str, object]]) -> dict[str, obje
     return json.loads(
         json.dumps(
             {
-                "reports": reports,
+                "reports": timeless,
                 "versions": [list(row) for row in versions],
                 "checks": [list(row) for row in checks],
                 "rows": [list(row) for row in rows],
