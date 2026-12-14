@@ -440,37 +440,34 @@ def audit_generations(
 def audit_generation_counts(connection: duckdb.DuckDBPyConnection) -> None:
     """Every domain's rows per generation agree with the markers, in both directions.
 
-    One domain per statement, each building only the markers or that domain's
-    per-generation counts, so the audit runs within a small DuckDB limit.
+    One statement per domain scans the domain once: its per-generation counts joined
+    with every marker, so it builds only those counts and the markers and runs within a
+    small DuckDB limit. A domain's findings are raised in a fixed order: rows naming no
+    marker, rows under another domain's marker, then a count that differs from its
+    marker (a marker of the domain with no rows counts zero).
     """
-    markers = "market_generations"
     domains = _held_domains(connection)
     with budgeted(connection, None, _AUDIT):
         _check_marker_domains(connection, domains)
         for name in domains:
-            table = _quote(name)
-            if _one(
-                connection,
-                f"SELECT EXISTS (SELECT 1 FROM {table} ANTI JOIN {markers} "  # noqa: S608 -- code-owned table
-                "USING (generation_id))",
-                [],
-            ):
+            row = connection.execute(
+                "SELECT coalesce(bool_or(c.stored AND g.marked IS NULL), false), "  # noqa: S608 -- code-owned table
+                "coalesce(bool_or(c.stored AND g.domain <> ?), false), "
+                "coalesce(bool_or(g.domain = ? AND coalesce(c.n, 0) <> g.row_count), false) "
+                "FROM (SELECT generation_id, count(*) AS n, true AS stored "
+                f"FROM {_quote(name)} GROUP BY generation_id) c "
+                "FULL JOIN (SELECT generation_id, domain, row_count, true AS marked "
+                "FROM market_generations) g ON c.generation_id = g.generation_id",
+                [name, name],
+            ).fetchone()
+            if row is None:
+                raise ValueError("integrity query returned no row")
+            orphaned, foreign, miscounted = row
+            if orphaned:
                 raise ValueError("market rows name a generation without a marker")
-            if _one(
-                connection,
-                f"SELECT EXISTS (SELECT 1 FROM {table} SEMI JOIN (SELECT generation_id "  # noqa: S608 -- code-owned table
-                f"FROM {markers} WHERE domain <> ?) g USING (generation_id))",
-                [name],
-            ):
+            if foreign:
                 raise ValueError("generation contains rows in a foreign domain")
-            if _one(
-                connection,
-                "SELECT EXISTS (SELECT 1 FROM (SELECT generation_id, count(*) AS n "  # noqa: S608 -- code-owned table
-                f"FROM {table} GROUP BY generation_id) c FULL JOIN (SELECT generation_id, "
-                f"row_count FROM {markers} WHERE domain = ?) g USING (generation_id) "
-                "WHERE coalesce(c.n, 0) <> coalesce(g.row_count, -1))",
-                [name],
-            ):
+            if miscounted:
                 raise ValueError("market generation row count differs from its marker")
 
 

@@ -12,13 +12,14 @@ import time
 from collections.abc import Iterator
 from datetime import date
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import cast
 
 import duckdb
 import pytest
 
-from aegis_alpha.compute_resources import ComputeResourceError
+from aegis_alpha.compute_resources import ComputeBudget, ComputeResourceError
 from aegis_alpha.storage import bulk_generation, market_integrity
 from aegis_alpha.storage.bulk_generation import ParentChangedError, PublicationOutcomeUnknownError
 from aegis_alpha.storage.identity import mint_instrument
@@ -500,6 +501,37 @@ def test_quality_flags_are_hashed_with_generation(ws: Workspace) -> None:
     )
     with pytest.raises(ValueError, match="quality flags differ"):
         verify_promotion(ws, generation)
+
+
+def test_verify_promotion_holds_duckdb_to_the_budget_from_its_first_flag_scan(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pin, identity = _setup(ws, [bar("AAA.KO", D1, 100.0, retrieved=LATE)])
+    generation = str(_apply(ws, spec([pin], identity))["generation_id"])
+    ws.reset_market_limits()
+    budget = ComputeBudget(Fraction(1), 128 * 1024 * 1024)
+    seen: list[int] = []
+    check_flags = engine._check_flags  # noqa: SLF001 -- observe the first flag scan
+
+    def recording(
+        workspace: Workspace,
+        domain: str,
+        generation_id: str,
+        manifest: dict[str, object],
+        budget: ComputeBudget,
+    ) -> None:
+        row = workspace.market.execute(
+            "SELECT parse_formatted_bytes(current_setting('memory_limit'))"
+        ).fetchone()
+        assert row is not None
+        seen.append(int(row[0]))
+        check_flags(workspace, domain, generation_id, manifest, budget)
+
+    monkeypatch.setattr(engine, "_check_flags", recording)
+    assert verify_promotion(ws, generation, budget=budget)["verified"] is True
+    # The installation allows 512MB; the budget's DuckDB share is 96 MiB.
+    assert seen
+    assert all(limit <= budget.duckdb_memory_limit_bytes for limit in seen)
 
 
 def test_superseding_revision_is_not_known_before_its_source(ws: Workspace) -> None:

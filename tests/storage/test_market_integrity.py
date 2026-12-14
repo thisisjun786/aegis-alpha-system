@@ -1030,6 +1030,103 @@ def test_count_audit_compares_rows_and_markers_both_ways(tmp_path: Path) -> None
     connection.close()
 
 
+_COUNT_FINDINGS: Final = (
+    (
+        "without a marker",
+        "SELECT EXISTS (SELECT 1 FROM {t} ANTI JOIN market_generations USING (generation_id))",
+    ),
+    (
+        "foreign domain",
+        (
+            "SELECT EXISTS (SELECT 1 FROM {t} SEMI JOIN (SELECT generation_id "
+            "FROM market_generations WHERE domain <> $name) g USING (generation_id))"
+        ),
+    ),
+    (
+        "row count differs from its marker",
+        (
+            "SELECT EXISTS (SELECT 1 FROM (SELECT "
+            "generation_id, count(*) AS n FROM {t} GROUP BY generation_id) c FULL JOIN (SELECT "
+            "generation_id, row_count FROM market_generations WHERE domain = $name) g "
+            "USING (generation_id) WHERE coalesce(c.n, 0) <> coalesce(g.row_count, -1))"
+        ),
+    ),
+)
+
+
+def _separate_count_finding(connection: duckdb.DuckDBPyConnection) -> str | None:
+    """The first finding of one statement per rule and domain, in the audit's order."""
+    for name in market_integrity._held_domains(connection):
+        for finding, sql in _COUNT_FINDINGS:
+            if _count(connection, sql.format(t=f'"{name}"').replace("$name", f"'{name}'")):
+                return finding
+    return None
+
+
+@pytest.mark.parametrize("seed", range(48))
+def test_one_pass_count_audit_finds_what_a_statement_per_rule_finds(
+    tmp_path: Path, seed: int
+) -> None:
+    """Random markers and rows, damaged at random, raise what three separate rules raise."""
+    rng = random.Random(seed)
+    connection = _store(tmp_path / "market.duckdb", keys=False, foreign=False)
+    domains = ("prices", "corporate_actions")
+
+    def rows(domain: str, generation: str, count: int) -> None:
+        _stage(connection, domain, _first(rng, domain, count))
+        connection.execute(
+            f'INSERT INTO "{domain}" BY NAME SELECT ? AS generation_id, * FROM staged',
+            [generation],
+        )
+
+    def marker(generation: str, domain: str, count: int) -> None:
+        connection.execute(
+            "INSERT INTO market_generations VALUES (?, ?, 'v', NULL, 1, ?, 'aas-market-rowset-v1', "
+            "?, ?, ?, ?, ?)",
+            [
+                generation,
+                "d-" + generation,
+                domain,
+                "a" * 64,
+                "b" * 64,
+                count,
+                "op-" + generation,
+                "c" * 64,
+            ],
+        )
+
+    held: list[tuple[str, str]] = []
+    for index in range(rng.randint(1, 5)):
+        generation, domain, count = f"g{index}", rng.choice(domains), rng.randint(0, 3)
+        marker(generation, domain, count)
+        rows(domain, generation, count)
+        held.append((generation, domain))
+    for extra in range(rng.randint(0, 2)):
+        generation, domain = rng.choice(held)
+        other = domains[1 - domains.index(domain)]
+        damage = rng.randrange(5)
+        if damage == 0:
+            connection.execute(
+                "UPDATE market_generations SET row_count = row_count + 1 WHERE generation_id=?",
+                [generation],
+            )
+        elif damage == 1:
+            connection.execute(f'DELETE FROM "{domain}" WHERE generation_id=?', [generation])
+        elif damage == 2:
+            rows(rng.choice(domains), f"ghost-{rng.randrange(3)}", rng.randint(1, 2))
+        elif damage == 3:
+            rows(other, generation, 1)
+        else:
+            marker(f"empty-{extra}", rng.choice(domains), rng.randint(0, 1))
+    expected = _separate_count_finding(connection)
+    if expected is None:
+        audit_generation_counts(connection)
+    else:
+        with pytest.raises(ValueError, match=expected):
+            audit_generation_counts(connection)
+    connection.close()
+
+
 def test_flag_reference_audit(tmp_path: Path) -> None:
     connection = _store(tmp_path / "market.duckdb", keys=False, foreign=False)
     _publish(connection, _price_rows())

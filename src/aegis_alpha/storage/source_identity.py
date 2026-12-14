@@ -32,7 +32,7 @@ from aegis_alpha.storage.raw import verify_raw
 from aegis_alpha.storage.state import atomic, get_operation
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterator
 
     from aegis_alpha.storage.workspace import Workspace
 
@@ -209,7 +209,20 @@ def _derive(workspace: Workspace, source_id: str, *, check_raw: bool) -> _Link |
     if operation["phase"] != "COMPLETED":
         return "incomplete"
     metadata = json.loads(str(manifest_json)).get("metadata")
-    files = _files(workspace, source_id, str(source_sha256), metadata, check_raw=check_raw)
+    return _link(workspace, source_id, str(source_sha256), metadata, operation, check_raw=check_raw)
+
+
+def _link(  # noqa: PLR0913 -- one commit's marker fields and its intent
+    workspace: Workspace,
+    source_id: str,
+    source_sha256: str,
+    metadata: object,
+    operation: dict[str, object],
+    *,
+    check_raw: bool,
+) -> _Link | LinkStatus:
+    """The link rows of a commit whose marker matches its completed ``operation``."""
+    files = _files(workspace, source_id, source_sha256, metadata, check_raw=check_raw)
     if isinstance(files, str):
         return files
     snapshot = (
@@ -402,35 +415,46 @@ def link_content_sources(workspace: Workspace) -> dict[str, list[object]]:
     return {"linked_sources": linked, "invalid_sources": invalid}
 
 
-def verify_links(workspace: Workspace, source_ids: Iterable[str]) -> int:
-    """Check every recorded ``sl:`` link of a live commit against its derivation.
+def verify_link(  # noqa: PLR0913 -- one commit's marker fields, intent and scope
+    workspace: Workspace,
+    source_id: str,
+    source_sha256: str,
+    metadata: object,
+    operation: dict[str, object],
+    *,
+    rehash_document: bool = True,
+) -> bool:
+    """Check a committed source's recorded ``sl:`` link against its derivation.
 
-    A completed content commit must be linked and keep its ID document in raw. An
-    explicit-ID commit may stay unlinked until ``source_link`` backfills it. Original
-    file bytes are re-hashed by the workspace verifier, which reads every
-    ``source_files`` row; this check covers the link rows themselves.
+    The caller has matched the commit's marker to its completed ``operation`` and passes
+    the marker's ``source_sha256`` and manifest ``metadata`` it read, so nothing is read
+    or decoded again. Returns whether the commit is linked. A completed content commit
+    must be linked and keep its ID document in raw; ``rehash_document=False`` (a scoped
+    verification of a commit it proved old) checks that document's presence and size
+    without rehashing it. An explicit-ID commit may stay unlinked until ``source_link``
+    backfills it. Original file bytes are re-hashed by the workspace verifier, which
+    reads every ``source_files`` row; this check covers the link rows themselves.
     """
-    linked = 0
-    for source_id in source_ids:
-        recorded = _recorded(workspace, LINK_PREFIX + source_id)
-        marker = _marker(workspace, source_id)
-        if marker is None:
-            raise ValueError("source commit marker missing")
-        content = content_of(source_id, str(marker[2]), json.loads(str(marker[4])).get("metadata"))
-        if content is not None:
-            document = SourceFile(content.sha256, len(content.document()))
-            if _raw_status(workspace, document) is not None:
-                raise ValueError(f"content source {source_id} lacks its ID document in raw")
-            if recorded is None:
-                raise ValueError(f"content source {source_id} lacks its link; run aas db recover")
+    recorded = _recorded(workspace, LINK_PREFIX + source_id)
+    content = content_of(source_id, source_sha256, metadata)
+    if content is not None:
+        document = SourceFile(content.sha256, len(content.document()))
+        missing = (
+            _raw_status(workspace, document) is not None
+            if rehash_document
+            else _raw_size(workspace, document.sha256) != document.size_bytes
+        )
+        if missing:
+            raise ValueError(f"content source {source_id} lacks its ID document in raw")
         if recorded is None:
-            continue
-        derived = _derive(workspace, source_id, check_raw=False)
-        if not isinstance(derived, _Link):
-            raise ValueError("linked source commit is no longer linkable")  # noqa: TRY004
-        if recorded.snapshot != derived.snapshot or {item.sha256 for item in recorded.files} != {
-            item.sha256 for item in derived.files
-        }:
-            raise ValueError("source link conflicts with its commit")
-        linked += 1
-    return linked
+            raise ValueError(f"content source {source_id} lacks its link; run aas db recover")
+    if recorded is None:
+        return False
+    derived = _link(workspace, source_id, source_sha256, metadata, operation, check_raw=False)
+    if not isinstance(derived, _Link):
+        raise ValueError("linked source commit is no longer linkable")  # noqa: TRY004
+    if recorded.snapshot != derived.snapshot or {item.sha256 for item in recorded.files} != {
+        item.sha256 for item in derived.files
+    }:
+        raise ValueError("source link conflicts with its commit")
+    return True

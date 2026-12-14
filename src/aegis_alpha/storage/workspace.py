@@ -223,6 +223,10 @@ class Workspace:
     # market's threads and memory never return above its DuckDB share (``reset_market_limits``,
     # the checkpoint and the reopened handle of ``checkpointed_market``).
     market_lease: ComputeBudget | None = None
+    # Whether the market was admitted read-only; only such a handle may be reopened, and
+    # then only while the file keeps the metadata it was admitted with.
+    market_read_only: bool = False
+    _market_admitted: os.stat_result | None = None
 
     def _within_lease(self, connection: duckdb.DuckDBPyConnection) -> None:
         from aegis_alpha.storage.market import limit_duckdb  # noqa: PLC0415 -- market imports late
@@ -269,6 +273,58 @@ class Workspace:
                 connection.close()
                 raise
             self.market = connection
+
+    def reopen_read_only_market(self, budget: ComputeBudget | None = None) -> None:
+        """Close a read-only market handle and open the same file again, releasing its caches.
+
+        DuckDB keeps the table blocks a scan read until its connection closes. A read-only
+        admission holds nothing that needs the handle, and nothing may change the file under
+        it, so the file must keep the device, inode and metadata it was admitted with before
+        the close, after it and once reopened, and the reopened store must hold the admitted
+        identity and schema receipts. Anything else refuses, and a writable handle is never
+        closed here. The new handle opens at the closed one's limits, then is held to the
+        lease and to ``budget``'s DuckDB share.
+        """
+        from aegis_alpha.storage.market import limit_duckdb, validate_market  # noqa: PLC0415
+
+        if not self.market_read_only or self._market_admitted is None:
+            raise ValueError("only a read-only market handle may be reopened")
+        admitted = self._market_admitted
+        _require_unchanged_market(admitted, self._market_file())
+        if store_info(self.market) != self._market_info:
+            raise ValueError("market identity changed during admitted maintenance")
+        threads, memory = cast(
+            "tuple[int, int]",
+            self.market.execute(
+                "SELECT current_setting('threads'), "
+                "parse_formatted_bytes(current_setting('memory_limit'))"
+            ).fetchone(),
+        )
+        # Whole MiB rounded down, so the new handle never starts above the closed one.
+        resources: dict[str, object] = {
+            "threads": threads,
+            "memory_limit": f"{max(1, memory >> 20)}MB",
+        }
+        self.market.close()
+        _require_unchanged_market(admitted, self._market_file())
+        connection = market_connect(self.paths.market, read_only=True, resources=resources)
+        try:
+            self._within_lease(connection)
+            if budget is not None:
+                limit_duckdb(connection, budget)
+            observed = self._market_file()
+            _require_unchanged_market(admitted, observed)
+            _verify_reopened_market(
+                connection,
+                self._market_info,
+                (admitted.st_dev, admitted.st_ino),
+                (observed.st_dev, observed.st_ino),
+            )
+            validate_market(connection, self.installation_id)
+        except BaseException:
+            connection.close()
+            raise
+        self.market = connection
 
     def reset_market_limits(self) -> None:
         """Return the market connection to the installation's limits within ``market_lease``.
@@ -344,6 +400,11 @@ def _admit_store(kind: str, info: dict[str, object], recorded: object, *, migrat
         )
     if cast("int", actual) < cast("int", named):
         raise ValueError("store identity/schema mismatch")
+
+
+def _require_unchanged_market(admitted: os.stat_result, observed: os.stat_result) -> None:
+    if not same_private_file(admitted, observed):
+        raise ValueError("market file changed during admitted maintenance")
 
 
 def _verify_reopened_market(
@@ -433,6 +494,8 @@ def open_workspace(  # noqa: C901, PLR0913 -- lifecycle of all three owned store
             cast("dict[str, object]", resources),
             (paths.market, admitted_market.st_dev, admitted_market.st_ino),
             cast("dict[str, object]", expected["market"]),
+            market_read_only=not writable,
+            _market_admitted=observed_market,
         )
         # Maintenance may replace the closed handle, never its admission or file identity.
         stack.callback(workspace.close_market)

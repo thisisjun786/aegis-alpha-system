@@ -279,6 +279,8 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
                     raise ValueError("SQLite integrity check failed")
                 if connection.execute("PRAGMA foreign_key_check").fetchall():
                     raise ValueError("SQLite foreign key check failed")
+                # Both checks read every page; nothing after them needs those pages cached.
+                connection.execute("PRAGMA shrink_memory")
     # Bound variable-width header enumeration before handing each exact pin to
     # the shared aggregate/content verifier. A root alone cannot exceed 1 MiB.
     with phase(phases, "membership"):
@@ -295,9 +297,15 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
             if workspace.state.execute(sql, (1024 * 1024,)).fetchone()[0]:
                 raise ValueError("membership root exceeds document byte limit")
         _verify_membership(workspace, allowance)
+        workspace.state.execute("PRAGMA shrink_memory")
     versions, held = verify_publications(
         workspace, budget=budget, deep=deep, scope=scope, phases=phases
     )
+    # The audit leaves every domain's blocks in DuckDB's buffers, and only closing the
+    # handle returns them. A read-only admission reopens the same verified file; a
+    # writable one (backup, compact, migrate) keeps its handle.
+    if workspace.market_read_only:
+        workspace.reopen_read_only_market(budget)
     with phase(phases, "raw"):
         for source in workspace.state.execute(
             "SELECT snapshot_id,relative_path,byte_hash,size_bytes FROM source_files"
@@ -366,7 +374,7 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
         ).fetchone()[0]
         # market_generations is DuckDB, so the SQLite length(CAST(... AS BLOB)) form
         # does not apply; encode() gives the byte width of each identifier.
-        generations = _admit_retained(
+        _admit_retained(
             workspace.market.execute(
                 "SELECT count(*)*2048 + "
                 "coalesce(sum(32*coalesce(octet_length(encode(generation_id)),0)),0) "
@@ -378,16 +386,19 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
         untracked = workspace.market.execute(
             "SELECT generation_id FROM market_generations"
         ).fetchall()
-        # This list is still live while sources are verified below, so reserve it too.
-        held = replace(held, reserved_bytes=held.reserved_bytes + generations)
         visible = {row["generation_id"] for row in versions}
+        orphaned = [str(row[0]) for row in untracked if row[0] not in visible]
         report: dict[str, object] = {
             "verified": True,
             "dataset_versions": len(versions),
             "strategy_versions": strategy_versions,
             "pending_operations": pending,
-            "orphan_generations": [row[0] for row in untracked if row[0] not in visible],
+            "orphan_generations": orphaned,
         }
+        # Nothing below reads either catalog, so both are released before sources run;
+        # only the orphan IDs the report keeps stay charged, at the rule that admitted them.
+        del versions, untracked, visible
+        orphans = sum(2048 + 32 * len(generation.encode()) for generation in orphaned)
     if unfinished_runs:
         report["unfinished_runs"] = unfinished_runs
     # The count appears once the registry add-on exists, so other reports keep their shape.
@@ -395,12 +406,12 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
         report["strategy_registry"] = registry
     from aegis_alpha.storage.source_library import verify_sources  # noqa: PLC0415
 
-    # The catalog and generation lists are still held, so source verification is
-    # admitted against what is left rather than the whole allowance.
+    # The catalog and generation lists were released above, so source verification is
+    # admitted against the caller's budget (and the scope it holds) less the orphan IDs.
     with phase(phases, "sources"):
         sources = verify_sources(
             workspace,
-            budget=held,
+            budget=replace(budget, reserved_bytes=budget.reserved_bytes + orphans),
             deep=deep,
             only=None if scope is None else scope.sources,
         )
