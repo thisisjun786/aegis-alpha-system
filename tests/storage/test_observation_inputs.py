@@ -565,9 +565,15 @@ def test_observation_verification_is_charged_against_the_retained_history(
         seen: list[ComputeBudget] = []
         original = market_inputs.verify_observation_content
 
-        def record(target: Workspace, history: History, *, budget: ComputeBudget) -> str:
+        def record(
+            target: Workspace,
+            history: History,
+            *,
+            budget: ComputeBudget,
+            resolved: set[SourcePin] | None = None,
+        ) -> str:
             seen.append(budget)
-            return original(target, history, budget=budget)
+            return original(target, history, budget=budget, resolved=resolved)
 
         monkeypatch.setattr(market_inputs, "verify_observation_content", record)
         # When the series is read under an explicit lease,

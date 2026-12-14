@@ -1229,7 +1229,11 @@ class PinnedObservationSeries:
 
 
 def load_pinned_observations(
-    workspace: Workspace, pin: GenerationPin, *, budget: ComputeBudget
+    workspace: Workspace,
+    pin: GenerationPin,
+    *,
+    budget: ComputeBudget,
+    resolved: set[SourcePin] | None = None,
 ) -> PinnedObservationSeries:
     """Verify one observation definition against every retained feature revision.
 
@@ -1238,12 +1242,16 @@ def load_pinned_observations(
     would let it materialize bytes this history is still holding, which decision
     0016 bounds as charge plus live. Too little left raises ComputeResourceError
     rather than letting the process meet memory pressure instead.
+
+    ``resolved`` is the upstream pins already checked in the caller's admission, as
+    for verify_observation_content; observations of one panel share that pin.
     """
     history = _load(workspace, pin, budget.component(2), "feature_values")
     definition = verify_observation_content(
         workspace,
         history,
         budget=replace(budget, reserved_bytes=budget.reserved_bytes + _retained_bytes(history)),
+        resolved=resolved,
     )
     return PinnedObservationSeries(pin, history, definition)
 
@@ -1365,12 +1373,17 @@ def load_pinned_heads(  # noqa: PLR0913 -- binding, query and the caller-owned r
 def _binding_time_rules(
     workspace: Workspace, binding: HeadBinding, budget: ComputeBudget
 ) -> dict[str, TimeRules]:
-    """Each pinned generation's catalog check and retained time-rule provenance."""
+    """Each pinned generation's catalog check and retained time-rule provenance.
+
+    Cutover pins of one chain share their ancestors, which are checked once each.
+    """
     rules = {}
     for item in binding.pins:
         for marker in market.generation_chain(workspace.market, item.pin.generation_id):
-            _verify_catalog(workspace, marker)
             generation = str(marker["generation_id"])
+            if generation in rules:
+                continue
+            _verify_catalog(workspace, marker)
             rules[generation] = generation_time_rules(workspace, generation, budget=budget)
     return rules
 

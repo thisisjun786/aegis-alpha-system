@@ -42,7 +42,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from types import MappingProxyType
@@ -439,6 +439,31 @@ def verify_generation_bulk(
         for index in range(len(chain)) if deep else (len(chain) - 1,):
             _verify_rows(connection, chain, index, budget)
         return chain[-1]
+
+
+def verify_generations_deep(
+    connection: duckdb.DuckDBPyConnection,
+    generation_ids: Iterable[str],
+    *,
+    budget: ComputeBudget,
+) -> None:
+    """Deep-verify several generations, rehashing each distinct delta once.
+
+    Cutover pins and bindings often name generations of one chain, which share every
+    ancestor. Each named chain still has its links checked from its own markers, but a
+    delta already rehashed in this call is not rehashed again, so N pins on one chain
+    rehash its oldest delta once rather than N times. A delta's checks depend only on
+    its generation and that generation's ancestors, so every chain reaching it agrees.
+    """
+    rehashed: set[object] = set()
+    with budgeted(connection, budget, _WORK):
+        for generation_id in generation_ids:
+            chain = generation_chain(connection, generation_id)
+            verify_chain_links(chain)
+            for index, marker in enumerate(chain):
+                if marker["generation_id"] not in rehashed:
+                    _verify_rows(connection, chain, index, budget)
+                    rehashed.add(marker["generation_id"])
 
 
 def _plan(

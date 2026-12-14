@@ -293,9 +293,11 @@ contract. This is a new embedded implementation, not a port of retired SQLite.
   in its transaction: a moved head is `ParentChangedError` (plan again), a reviewed plan that
   no longer matches is `PlanChangedError`, and an existing marker is reused only for identical
   content. `verify_generation_bulk` checks every chain link from recorded hashes and rehashes
-  the requested generation; `deep=True` rehashes every delta. Its Python batches fit the
-  allocation at any row count. On v3 DuckDB's share follows the delta's sort and join
-  working set, which may spill, not the table's stored rows (on v2 the key indexes grow with
+  the requested generation; `deep=True` rehashes every delta. `verify_generations_deep` does
+  the deep check for several pins at once, checking each chain's links and rehashing each
+  distinct delta once, so cutover pins sharing ancestors do not rehash them per pin. Its
+  Python batches fit the allocation at any row count. On v3 DuckDB's share follows the
+  delta's sort and join working set, which may spill, not the table's stored rows (on v2 the key indexes grow with
   them); the domain-wide duplicate check scans the domain, so its time grows with it. A
   publication that does not fit is refused as `ComputeResourceError` after a proven rollback;
   `memory_limit` bounds DuckDB's allocator, not the process RSS (see the bulk publication

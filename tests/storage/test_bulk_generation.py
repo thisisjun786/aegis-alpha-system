@@ -12,6 +12,7 @@ import math
 import random
 import struct
 import tracemalloc
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -35,6 +36,7 @@ from aegis_alpha.storage.bulk_generation import (
     plan_generation_bulk,
     publish_generation_bulk,
     verify_generation_bulk,
+    verify_generations_deep,
 )
 from aegis_alpha.storage.market_schema import COMMON, DOMAINS, NATURAL_KEYS
 from aegis_alpha.storage.rowset import RowsetStream, encode_row, rowset_hash
@@ -634,6 +636,90 @@ def test_incremental_verify_checks_links_and_leaf_rows(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="chain link mismatch"):
         verify_generation_bulk(connection, "g2", budget=BUDGET)
+    connection.close()
+
+
+def _cutover_chain(tmp_path: Path) -> duckdb.DuckDBPyConnection:
+    """Three generations of one chain: g1, then revisions of it in g2, then new records in g3."""
+    rng = random.Random(23)
+    first = _first(rng, "prices", 6)
+    connection = _store(tmp_path / "market.duckdb")
+    _bulk(connection, first, "1", parent=None, domain="prices")
+    _bulk(connection, _second(rng, "prices", first), "2", parent="g1", domain="prices")
+    fresh = [
+        _identify(
+            "prices", {**_common(rng, f"r3-{index}"), **_domain_row(rng, "prices", 20_000 + index)}
+        )
+        for index in range(3)
+    ]
+    _bulk(connection, fresh, "3", parent="g2", domain="prices")
+    return connection
+
+
+# Cutover pins on one chain, one generation serving two intervals (A -> B -> C -> B).
+_CUTOVERS: Final = ("g1", "g2", "g3", "g2")
+
+
+def test_deep_verification_of_cutover_pins_rehashes_each_delta_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = _cutover_chain(tmp_path)
+    rehashed: list[object] = []
+    actual = bulk_generation._verify_rows
+
+    def counted(
+        connection: duckdb.DuckDBPyConnection,
+        chain: list[dict[str, object]],
+        index: int,
+        budget: ComputeBudget,
+    ) -> None:
+        rehashed.append(chain[index]["generation_id"])
+        actual(connection, chain, index, budget)
+
+    monkeypatch.setattr(bulk_generation, "_verify_rows", counted)
+    # One deep verification per pin rehashes every shared ancestor once per pin.
+    for pin in _CUTOVERS:
+        verify_generation_bulk(connection, pin, budget=BUDGET, deep=True)
+    assert Counter(rehashed) == {"g1": 4, "g2": 3, "g3": 1}
+    rehashed.clear()
+    verify_generations_deep(connection, _CUTOVERS, budget=BUDGET)
+    assert rehashed == ["g1", "g2", "g3"]
+    connection.close()
+
+
+@pytest.mark.parametrize(
+    ("damaged", "pins"),
+    [
+        # An ancestor no pin names directly, reached only through the head's chain.
+        ("g1", ("g3",)),
+        # An ancestor already reached through an earlier pin's chain.
+        ("g1", _CUTOVERS),
+        ("g2", _CUTOVERS),
+        ("g3", _CUTOVERS),
+    ],
+)
+def test_deep_verification_of_cutover_pins_still_refuses_any_changed_delta(
+    tmp_path: Path, damaged: str, pins: tuple[str, ...]
+) -> None:
+    connection = _cutover_chain(tmp_path)
+    verify_generations_deep(connection, pins, budget=BUDGET)
+    connection.execute(
+        "UPDATE prices SET currency='XXX' WHERE rowid="
+        "(SELECT min(rowid) FROM prices WHERE generation_id=?)",
+        [damaged],
+    )
+    with pytest.raises(ValueError, match="hash/count mismatch"):
+        verify_generations_deep(connection, pins, budget=BUDGET)
+    connection.close()
+
+
+def test_deep_verification_of_cutover_pins_checks_every_chain_link(tmp_path: Path) -> None:
+    connection = _cutover_chain(tmp_path)
+    connection.execute(
+        "UPDATE market_generations SET request_hash=? WHERE generation_id='g1'", ["f" * 64]
+    )
+    with pytest.raises(ValueError, match="chain link mismatch"):
+        verify_generations_deep(connection, ("g3",), budget=BUDGET)
     connection.close()
 
 
