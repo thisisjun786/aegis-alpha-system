@@ -645,7 +645,10 @@ compact는 새로 쓴 루트를 항상 deep으로 검증한다.
 `unknown_operation`(커서 뒤에 완료된 은퇴·migration·run-schema 등 알려진 종류가 아닌 operation),
 `coverage_changed`(다시 센 수가 보고와 다름: 시계가 뒤로 감, 늦게 만든 `sl:` link, quarantine, 보고 수정).
 보고에는 `scope`(`since`/`full`), 전체로 돌아간 경우 `scope_fallback`, `--since`일 때 `scoped`(전체 검사를 받은
-generation·원천·원천 파일 수), 다음 실행이 쓸 `coverage`, 단계별 `phase_seconds`(범위를 정하는 `scope` 단계 포함)가 더해진다. 나머지 키와 값은 전체
+generation·원천·원천 파일 수), 다음 실행이 쓸 `coverage`, 단계별 `phase_seconds`(범위를 정하는 `scope` 단계 포함)와 같은 단계의
+시작·끝 메모리 바이트 `phase_memory`가 더해진다. `phase_memory`는 Linux에서 `/proc/self/status`의 RSS·최대 RSS·스왑과
+보이는 cgroup v2의 `memory.current`·`memory.swap.current`·`memory.stat` anon/file, 그 밖에서는 `getrusage` 최대 RSS,
+DuckDB `duckdb_memory()` 합계, 이미 import된 PyArrow 풀을 담고, 읽을 수 없는 항목은 키 없이 뺀다. 나머지 키와 값은 전체
 검증과 같고, 범위 보고도 다음 `--since`의 입력이 된다.
 
 `--since`가 건너뛴 기록은 이전 보고 뒤의 손상을 다음 전체 검증까지 알리지 않는다. 보고는 새 파일로 쓴 뒤 이름을

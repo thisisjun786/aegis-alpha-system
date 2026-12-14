@@ -13,6 +13,7 @@ import fcntl
 import math
 import os
 import re
+import resource
 import stat
 import sys
 from collections.abc import Callable, Iterator, Mapping
@@ -451,6 +452,47 @@ def resolve_compute_budget(environ: Mapping[str, str] | None = None) -> ComputeB
     headroom = min(memory_limits)
     # This is an allocation ceiling, not a kernel limit on every native allocation.
     return ComputeBudget(min(cpu_limits), headroom * 4 // 5, headroom)
+
+
+_STATUS_KEYS = {"VmRSS": "rss_bytes", "VmHWM": "rss_peak_bytes", "VmSwap": "swap_bytes"}
+_CGROUP_KEYS = {"memory.current": "cgroup_memory_bytes", "memory.swap.current": "cgroup_swap_bytes"}
+_CGROUP_STAT_KEYS = {"anon": "cgroup_anon_bytes", "file": "cgroup_file_bytes"}
+
+
+def process_memory() -> dict[str, int]:
+    """The memory this process holds now, in bytes, from what the platform offers.
+
+    An observation for reports, never an admission input: a source that is missing or
+    unreadable leaves its keys out instead of raising. Linux reads ``/proc/self/status``
+    and the visible cgroup v2 files; without them the peak comes from ``getrusage``.
+    """
+    sample: dict[str, int] = {}
+    status = _observe(_PROC_ROOT / "self/status") or ""
+    for name, kib in re.findall(r"^(VmRSS|VmHWM|VmSwap):\s+([0-9]+) kB$", status, re.MULTILINE):
+        sample[_STATUS_KEYS[name]] = int(kib) * 1024
+    if "rss_peak_bytes" not in sample:
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # macOS reports bytes, Linux kibibytes.
+        sample["rss_peak_bytes"] = peak if _PLATFORM == "darwin" else peak * 1024
+    try:
+        current, _ = _visible_cgroup(0)
+    except ComputeResourceError:
+        return sample
+    for name, key in _CGROUP_KEYS.items():
+        value = _observe(current / name)
+        if value is not None and re.fullmatch(r"[0-9]+", value):
+            sample[key] = int(value)
+    memory_stat = _observe(current / "memory.stat") or ""
+    for name, value in re.findall(r"^(anon|file) ([0-9]+)$", memory_stat, re.MULTILINE):
+        sample[_CGROUP_STAT_KEYS[name]] = int(value)
+    return sample
+
+
+def _observe(path: Path) -> str | None:
+    try:
+        return _read(path, optional=True)
+    except ComputeResourceError:
+        return None
 
 
 def compute_lock_path(environ: Mapping[str, str] | None = None) -> Path:

@@ -23,13 +23,16 @@ records: damage to them after the previous verification waits for the next full 
 from __future__ import annotations
 
 import json
+import sys
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from typing import TYPE_CHECKING, cast
 
-from aegis_alpha.compute_resources import ComputeBudget, ComputeResourceError
+import duckdb
+
+from aegis_alpha.compute_resources import ComputeBudget, ComputeResourceError, process_memory
 from aegis_alpha.data.descriptor_tree import DescriptorTree, DescriptorTreeError
 from aegis_alpha.storage import source_library_schema as schema
 from aegis_alpha.storage.source_identity import LINK_PREFIX
@@ -86,13 +89,54 @@ def _held(identifier: str) -> int:
     return 2048 + 32 * len(identifier.encode())
 
 
+@dataclass(frozen=True, slots=True)
+class Phases:
+    """Each verification phase's wall time and memory, recorded at the same boundaries."""
+
+    sample: Callable[[], dict[str, int]]
+    seconds: dict[str, float] = field(default_factory=dict)
+    memory: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
+
+
 @contextmanager
-def phase(seconds: dict[str, float] | None, name: str) -> Iterator[None]:
-    """Record the wall time of one verification phase when the caller asked for it."""
+def phase(phases: Phases | None, name: str) -> Iterator[None]:
+    """Record one verification phase when the caller asked for it.
+
+    Memory is sampled at the start and the end, outside the timed interval.
+    """
+    if phases is None:
+        yield
+        return
+    before = phases.sample()
     start = time.monotonic()
     yield
-    if seconds is not None:
-        seconds[name] = time.monotonic() - start
+    phases.seconds[name] = time.monotonic() - start
+    phases.memory[name] = {"start": before, "end": phases.sample()}
+
+
+def memory_sample(market: duckdb.DuckDBPyConnection) -> dict[str, int]:
+    """Process, DuckDB and Arrow memory in bytes; an unavailable source leaves its keys out.
+
+    Arrow is read only when something already imported it.
+    """
+    sample = process_memory()
+    try:
+        row = market.execute(
+            "SELECT coalesce(sum(memory_usage_bytes),0)::BIGINT, "
+            "coalesce(sum(temporary_storage_bytes),0)::BIGINT FROM duckdb_memory()"
+        ).fetchone()
+    except duckdb.Error:
+        row = None
+    if row is not None:
+        sample["duckdb_memory_bytes"], sample["duckdb_temporary_bytes"] = row
+    arrow = sys.modules.get("pyarrow")
+    if arrow is not None:
+        pool = arrow.default_memory_pool()
+        sample["arrow_allocated_bytes"] = pool.bytes_allocated()
+        # None when the pool cannot tell its peak.
+        if (peak := pool.max_memory()) is not None:
+            sample["arrow_peak_bytes"] = peak
+    return sample
 
 
 def _kinds() -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -335,19 +379,20 @@ def verify_report(
     deep: bool = False,
     since: Path | None = None,
 ) -> dict[str, object]:
-    """The logical verification report plus how it was scoped, what it covers and its timings.
+    """The logical verification report plus how it was scoped, what it covers and its phases.
 
     With ``since`` the verification is scoped when ``resolve`` finds the previous report
     usable; otherwise it is a full one and ``scope_fallback`` says why. The ``coverage``
-    it carries is what a later ``--since`` run recounts.
+    it carries is what a later ``--since`` run recounts. ``phase_memory`` holds a
+    ``memory_sample`` at the start and the end of each phase ``phase_seconds`` times.
     """
     from aegis_alpha.storage.verification import verify_workspace  # noqa: PLC0415
 
     budget = budget or ComputeBudget(Fraction(1), 512 * 1024 * 1024)
-    seconds: dict[str, float] = {}
+    phases = Phases(lambda: memory_sample(workspace.market))
     scope: Scope | None = None
     fallback: str | None = None
-    with phase(seconds, "scope"):
+    with phase(phases, "scope"):
         coverage = measure(workspace, budget)
         if since is not None:
             resolved = resolve(workspace, since, budget)
@@ -355,9 +400,7 @@ def verify_report(
                 fallback = resolved
             else:
                 scope = resolved
-    report = verify_workspace(
-        workspace, budget=budget, deep=deep, scope=scope, phase_seconds=seconds
-    )
+    report = verify_workspace(workspace, budget=budget, deep=deep, scope=scope, phases=phases)
     report["scope"] = "full" if scope is None else "since"
     if fallback is not None:
         report["scope_fallback"] = fallback
@@ -373,5 +416,6 @@ def verify_report(
             ),
         }
     report["coverage"] = coverage.as_json()
-    report["phase_seconds"] = {name: round(value, 3) for name, value in seconds.items()}
+    report["phase_seconds"] = {name: round(value, 3) for name, value in phases.seconds.items()}
+    report["phase_memory"] = phases.memory
     return report

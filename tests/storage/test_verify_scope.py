@@ -10,12 +10,16 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import sys
 from contextlib import closing
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
+import duckdb
 import pytest
 
+from aegis_alpha import compute_resources as resources
 from aegis_alpha.application.cli import main
 from aegis_alpha.storage import publication, source_library
 from aegis_alpha.storage.backup import backup
@@ -24,7 +28,7 @@ from aegis_alpha.storage.input_pins import register_convention
 from aegis_alpha.storage.promotion.engine import promote
 from aegis_alpha.storage.state import complete_operation, prepare_operation
 from aegis_alpha.storage.verification import verify_workspace
-from aegis_alpha.storage.verify_scope import COVERAGE_FORMAT, verify_report
+from aegis_alpha.storage.verify_scope import COVERAGE_FORMAT, memory_sample, verify_report
 from aegis_alpha.storage.workspace import open_workspace
 from tests.storage.promotion_support import add_source, at, bar, spec
 from tests.storage.test_input_pins import A
@@ -48,7 +52,9 @@ PHASES = {
     "catalog",
     "sources",
 }
-ADDED = {"scope", "scope_fallback", "scoped", "coverage", "phase_seconds"}
+ADDED = {"scope", "scope_fallback", "scoped", "coverage", "phase_seconds", "phase_memory"}
+# What every memory sample holds on every platform while the market connection is open.
+ALWAYS_SAMPLED = {"rss_peak_bytes", "duckdb_memory_bytes", "duckdb_temporary_bytes"}
 
 
 def _report(home: Path, since: Path | None = None, *, deep: bool = False) -> dict[str, object]:
@@ -322,7 +328,22 @@ def test_scoping_never_weakens_backup_or_the_default_report(tmp_path: Path) -> N
     assert not (tmp_path / "refused").exists()
 
 
-def test_phase_seconds_and_logical_equality_of_scoped_and_full_reports(tmp_path: Path) -> None:
+def _assert_phase_memory(report: dict[str, object]) -> None:
+    """Every timed phase has a start and an end sample of byte counts, and nothing else."""
+    memory = report["phase_memory"]
+    assert isinstance(memory, dict)
+    assert isinstance(report["phase_seconds"], dict)
+    assert set(memory) == set(report["phase_seconds"])
+    for samples in memory.values():
+        assert set(samples) == {"start", "end"}
+        for sample in samples.values():
+            assert set(sample) >= ALWAYS_SAMPLED
+            assert all(type(value) is int and value >= 0 for value in sample.values())
+
+
+def test_phase_seconds_memory_and_logical_equality_of_scoped_and_full_reports(
+    tmp_path: Path,
+) -> None:
     home, _, _ = digest_home(tmp_path)
     full = _report(home)
     previous = _save(tmp_path, full)
@@ -340,11 +361,56 @@ def test_phase_seconds_and_logical_equality_of_scoped_and_full_reports(tmp_path:
     assert all(
         isinstance(v, float) and v >= 0 for v in (*full_phases.values(), *scoped_phases.values())
     )
+    for report in (full, scoped, complete):
+        _assert_phase_memory(report)
+    json.dumps(full["phase_memory"])
     assert _logical(scoped) == _logical(complete)
     assert set(scoped) == set(complete) - {"scope_fallback"} | {"scoped"}
     coverage = scoped["coverage"]
     assert isinstance(coverage, dict)
     assert coverage["format"] == COVERAGE_FORMAT
+
+
+def test_verify_passes_when_no_process_memory_source_is_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, _, _ = digest_home(tmp_path)
+    expected = _logical(_report(home))
+    monkeypatch.setattr(resources, "_PROC_ROOT", tmp_path / "no-proc")
+    report = _report(home)
+    assert _logical(report) == expected
+    _assert_phase_memory(report)
+
+
+def test_a_closed_market_connection_leaves_duckdb_out_of_the_sample() -> None:
+    connection = duckdb.connect()
+    connection.close()
+    sample = memory_sample(connection)
+    assert "rss_peak_bytes" in sample
+    assert not {"duckdb_memory_bytes", "duckdb_temporary_bytes"} & set(sample)
+
+
+def test_arrow_memory_is_read_only_when_pyarrow_is_already_imported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = duckdb.connect()
+    monkeypatch.delitem(sys.modules, "pyarrow", raising=False)
+    assert not {"arrow_allocated_bytes", "arrow_peak_bytes"} & set(memory_sample(connection))
+    assert "pyarrow" not in sys.modules
+
+    def pool(peak: int | None) -> SimpleNamespace:
+        return SimpleNamespace(
+            default_memory_pool=lambda: SimpleNamespace(
+                bytes_allocated=lambda: 5, max_memory=lambda: peak
+            )
+        )
+
+    monkeypatch.setitem(sys.modules, "pyarrow", pool(7))
+    sample = memory_sample(connection)
+    assert (sample["arrow_allocated_bytes"], sample["arrow_peak_bytes"]) == (5, 7)
+    monkeypatch.setitem(sys.modules, "pyarrow", pool(None))
+    sample = memory_sample(connection)
+    assert (sample["arrow_allocated_bytes"], "arrow_peak_bytes" in sample) == (5, False)
 
 
 def test_a_scoped_report_is_the_next_runs_previous_report(tmp_path: Path) -> None:
