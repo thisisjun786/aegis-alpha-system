@@ -652,6 +652,11 @@ part를 함께 pin한다. `CAPITAL` close는 비조정 close를 그 뒤 모든 �
   실제 사건은 1e-5 초과). close나 비조정 close가 유한한 양수가 아닌 행은 계수가 없다. 두 계수 사이에
   계수 없는 행이 끼어 있으면 사건의 세션을 알 수 없으므로, 그 변화를 보인 행에 비율 없는 `invalid` 사건을
   낸다. `date`가 0시가 아닌 행의 사건은 ex-date가 없어 거부된다. `action_type`은 `capital_adjustment`다.
+  사건 행은 앞의 두 행을 읽는다. 비교 대상인 계수 있는 직전 행과, 인접 여부를 정하는 바로 앞 행이다(인접하면
+  같은 행이다). 계수 있는 직전 행이 다른 pin된 part에 있으면 그 행이, 그렇지 않고 바로 앞 행(계수 없는 행)이
+  다른 part에 있으면 그 행이 사건의 두 번째 원천(`_aas_also_pin`/`_aas_also_row_hash`)이다. 수집 시각과
+  `evidence_source` 플래그는 `norgate.dividends@1`과 같다. 두 행이 서로 다른 두 part에 따로 있으면 바로 앞
+  행은 계보에 남지 않는다. 비율·`value_state`·ex-date는 원천 위치와 무관하게 그대로다.
 - `fmp.dividends@1`과 `fmp.splits@1`은 FMP 동결 배당·분할 응답(`symbol`, ex-date `date`,
   `retrieved_at_utc`)을 읽는다. instrument는 (`fmp`, `fmp_symbol`, `symbol`)로 해석하고 수집 시각은
   `retrieved_at_utc`다. 응답의 반복과 정정은 `fmp.eod_non_split@1`과 같은 revision 구간(`revision`)으로
@@ -3519,7 +3524,8 @@ checksum은 테스트에 기록된 값으로 고정된다.
 | DV-643 | 유지보수 승격의 `source_timings`는 계획한 원천마다 원천 키, 계획 이유(`new` 또는 `replanned_waiting` 이유), 상태, 단계 수, 초, 읽은 행(단계의 `source_rows` 합)과 쓴 행(게시된 단계 delta만, 계획과 단계만 나열한 계획은 0)을 싣고, 원천의 초와 `phase_seconds`는 그 안에서 부른 일의 시간이다 | `tests/storage/test_maintain_promotion.py::test_a_plan_and_its_apply_time_each_source_with_the_rows_it_read_and_wrote` | 구현 |
 | DV-644 | 유지보수 identity의 `step_seconds`는 실행한 단계마다 그 단계가 부른 일의 초를 싣고(KR·US 빌드와 등록, snapshot), 건너뛴 단계는 키가 없으며, 다시 계획된 대기 원천의 이유는 `scoped_key_changed`다 | `tests/storage/test_us_symbols.py::test_the_reports_time_each_planned_source_and_each_identity_step` | 구현 |
 | DV-645 | `aas maintain run` 보고 파일에 시간 필드가 실리고, 원천마다 쓴 행은 그 원천이 게시한 generation의 `row_count` 합이다. 기존 키와 종료 코드는 그대로다 | `tests/application/test_maintain.py::test_the_report_times_each_promoted_source_and_each_identity_step` | 구현 |
-| DV-646 | KIND 목록의 HTTP 5xx·429·310 답은 `transient`, 403·400·404 답은 `failed`로 세고, 목록 항목의 `status`·`http_status`와 원장 기록은 그대로다 | `tests/storage/test_kr_collection.py::test_a_kind_answer_that_is_not_ok_is_counted_by_its_status` | 구현 |
-| DV-647 | 답을 받지 못한 KIND 호출은 원장과 목록 항목에서 `uncertain`이고 `transient`로 센다 | `tests/storage/test_kr_collection.py::test_a_kind_call_without_an_answer_is_uncertain_and_transient` | 구현 |
-| DV-648 | 유지보수 보고의 `outcome_classes`는 kind에도 같은 키로 그 단계의 수를 싣고, `transient` KIND 목록(5xx·429·310·답 없음)은 KIND를 멈춘 공급자로 만들지 않아 종료 코드가 0이다 | `tests/application/test_maintain.py::test_a_transient_kind_failure_is_counted_and_does_not_stop_the_run` | 구현 |
-| DV-649 | `failed` KIND 목록(403·400·404, 상장법인목록 표가 아닌 답)은 KIND를 `stopped_providers`에 넣고 유지보수 종료 코드 1을 낸다 | `tests/application/test_maintain.py::test_a_failed_kind_answer_is_counted_and_stops_kind` | 구현 |
+| DV-646 | 계수 있는 직전 행이, 아니면 바로 앞 행이 다른 part에 있는 `norgate.capital_adjustments@1` 사건은 자기 원천을 유지하고 그 행의 `sl:` 연결과 행 해시를 `evidence_source` 플래그로 남기며 두 연결 시각 중 늦은 쪽을 수집 시각으로 쓴다(비인접 `invalid` 사건 포함). 이웃이 같은 part에 있는 사건은 그 플래그가 없고, 비율과 `value_state`는 바뀌지 않는다 | `tests/storage/test_us_actions.py::test_norgate_capital_step_from_another_part_records_both_sources` | 구현 |
+| DV-647 | KIND 목록의 HTTP 5xx·429·310 답은 `transient`, 403·400·404 답은 `failed`로 세고, 목록 항목의 `status`·`http_status`와 원장 기록은 그대로다 | `tests/storage/test_kr_collection.py::test_a_kind_answer_that_is_not_ok_is_counted_by_its_status` | 구현 |
+| DV-648 | 답을 받지 못한 KIND 호출은 원장과 목록 항목에서 `uncertain`이고 `transient`로 센다 | `tests/storage/test_kr_collection.py::test_a_kind_call_without_an_answer_is_uncertain_and_transient` | 구현 |
+| DV-649 | 유지보수 보고의 `outcome_classes`는 kind에도 같은 키로 그 단계의 수를 싣고, `transient` KIND 목록(5xx·429·310·답 없음)은 KIND를 멈춘 공급자로 만들지 않아 종료 코드가 0이다 | `tests/application/test_maintain.py::test_a_transient_kind_failure_is_counted_and_does_not_stop_the_run` | 구현 |
+| DV-650 | `failed` KIND 목록(403·400·404, 상장법인목록 표가 아닌 답)은 KIND를 `stopped_providers`에 넣고 유지보수 종료 코드 1을 낸다 | `tests/application/test_maintain.py::test_a_failed_kind_answer_is_counted_and_stops_kind` | 구현 |
