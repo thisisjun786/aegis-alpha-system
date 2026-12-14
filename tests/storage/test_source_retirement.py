@@ -887,18 +887,28 @@ def test_a_distinct_group_refuses_different_distinct_rows(writable: Workspace) -
 
 def test_a_distinct_group_still_counts_every_stored_row(writable: Workspace) -> None:
     export = commit(writable, "export", ROWS[:4])
-    noisy = commit(writable, "noisy", _NOISY)
-    row = writable.market.execute(
-        "SELECT manifest_json FROM source_library_commits WHERE source_id=?", [noisy]
-    ).fetchone()
-    assert row is not None
-    target = json.loads(row[0])["tables"][0]["target"]
-    # Losing a duplicate leaves the distinct rows equal; the table no longer matches its commit.
-    writable.market.execute(f'DELETE FROM "{target}" WHERE _aas_ordinal=0')  # noqa: S608
+    first = commit(writable, "first", _NOISY, path="part-0")
+    second = commit(writable, "second", _NOISY, path="part-1")
+    request = spec(group([first, second], [export], equivalence="distinct"))
+    planned = plan_retirement(writable, request, backup_root=None)
+    assert planned.groups[0].reasons == ["backup_missing"]
+    first_table, second_table = (
+        json.loads(str(row[0]))["tables"][0]["target"]
+        for row in writable.market.execute(
+            "SELECT manifest_json FROM source_library_commits WHERE source_id IN (?, ?) "
+            "ORDER BY source_id=?",
+            [first, second, second],
+        ).fetchall()
+    )
+    # One table loses a duplicate the other gains: the side's total and its distinct rows
+    # stay the same, and neither table matches its commit any more.
+    writable.market.execute(f'DELETE FROM "{first_table}" WHERE _aas_ordinal=0')  # noqa: S608
+    writable.market.execute(
+        f'INSERT INTO "{second_table}" SELECT * FROM "{second_table}" '  # noqa: S608
+        "WHERE _aas_ordinal=0"
+    )
     with pytest.raises(ValueError, match="commit manifest"):
-        plan_retirement(
-            writable, spec(group([noisy], [export], equivalence="distinct")), backup_root=None
-        )
+        plan_retirement(writable, request, backup_root=None)
 
 
 def test_the_equivalence_mode_is_read_exactly(writable: Workspace) -> None:

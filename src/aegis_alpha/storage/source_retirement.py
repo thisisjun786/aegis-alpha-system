@@ -517,8 +517,7 @@ def _side_digest(  # noqa: PLR0913 -- one side's exact hashing inputs
     side: Side,
     *,
     fields: tuple[str, ...],
-    targets: list[str],
-    count: int,
+    tables: dict[str, int],
     budget: ComputeBudget,
     distinct: bool,
 ) -> tuple[tuple[str, ...], str, int | None]:
@@ -528,14 +527,21 @@ def _side_digest(  # noqa: PLR0913 -- one side's exact hashing inputs
     binary32) as ``float``, timestamps as UTC microseconds, decimals at scale 12. A value
     without that form (an integer beyond int64, NaN or an infinity) refuses the group.
     With ``distinct`` the digest covers each encoded row once and the count is how many
-    rows that is; otherwise it covers every row and the count is None.
+    rows that is; otherwise it covers every row and the count is None. ``tables`` maps each
+    table to the row count its commit manifest records; every table must hold exactly that
+    many, or the side's total could hide a table that lost rows another one gained.
     """
     import duckdb  # noqa: PLC0415 -- the market driver is already loaded by admission
 
     market = workspace.market
-    types, relation = _relation(market, side, targets)
+    types, relation = _relation(market, side, list(tables))
+    count = sum(tables.values())
     if count > _U32_MAX:
         raise _Refused("rowset_too_large")
+    for target, rows in tables.items():
+        counted = market.execute(f"SELECT count(*) FROM {schema.quoted(target)}").fetchone()
+        if counted is None or int(counted[0]) != rows:
+            raise ValueError("source table row count differs from its commit manifest")
     limit_duckdb(market, budget)
     widths = [
         f"{_TEXT_FRAMING} + coalesce(max(octet_length(encode(c{number}))), 0)"
@@ -898,8 +904,7 @@ def plan_retirement(  # noqa: C901, PLR0912, PLR0915 -- one ordered proof per gr
                 workspace,
                 group.retire,
                 fields=group.retire.columns,
-                targets=[str(table["target"]) for table in sides[0]],
-                count=result.retire_rows,
+                tables={str(table["target"]): cast("int", table["rows"]) for table in sides[0]},
                 budget=budget,
                 distinct=distinct,
             )
@@ -908,8 +913,7 @@ def plan_retirement(  # noqa: C901, PLR0912, PLR0915 -- one ordered proof per gr
                     workspace,
                     group.equivalent,
                     fields=group.retire.columns,
-                    targets=[str(table["target"]) for table in sides[1]],
-                    count=result.equivalent_rows,
+                    tables={str(table["target"]): cast("int", table["rows"]) for table in sides[1]},
                     budget=budget,
                     distinct=distinct,
                 )
