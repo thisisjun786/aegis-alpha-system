@@ -29,7 +29,9 @@ def _cases(count: int) -> str:
     return "".join(f"\n\ndef test_{index}() -> None:\n    pass\n" for index in range(count))
 
 
-def _run_probe(probe: Path, workers: int, *files: str) -> list[tuple[str, str]]:
+def _run_probe(
+    probe: Path, workers: int, *files: str, returncode: int = 0
+) -> list[tuple[str, str]]:
     """(worker, node ID) of each passed test, in the order the run reported them."""
     (probe / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     environment = {key: value for key, value in os.environ.items() if key != "PYTEST_ADDOPTS"}
@@ -62,9 +64,9 @@ def _run_probe(probe: Path, workers: int, *files: str) -> list[tuple[str, str]]:
         check=False,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=60,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == returncode, result.stdout + result.stderr
     return _PASSED.findall(result.stdout)
 
 
@@ -105,9 +107,7 @@ def test_a_worker_starts_the_longest_measured_file_before_a_file_with_more_tests
 ) -> None:
     # xdist alone would start the file with more tests; the weight table says the other one
     # takes longer. Generated files at two weighed paths stand in for the real ones.
-    weights = load_weights()
-    heavy = max(weights, key=weights.__getitem__)
-    light = min(weights, key=weights.__getitem__)
+    heavy, light = _heaviest_and_lightest()
     probe = tmp_path / "probe"
     for name, count in ((heavy, 1), (light, _TESTS_PER_FILE)):
         (probe / name).parent.mkdir(parents=True, exist_ok=True)
@@ -116,6 +116,37 @@ def test_a_worker_starts_the_longest_measured_file_before_a_file_with_more_tests
     assert [nodeid.split("::", 1)[0] for _, nodeid in nodeids] == [heavy] + [light] * (
         _TESTS_PER_FILE
     )
+
+
+def test_a_replacement_worker_resumes_after_a_crash_behind_a_finished_long_file(
+    tmp_path: Path,
+) -> None:
+    # xdist requeues a crashed worker's finished units with its unfinished ones; handing the
+    # replacement worker the finished long file would leave it idle and the run stuck.
+    heavy, light = _heaviest_and_lightest()
+    probe = tmp_path / "probe"
+    for name in (heavy, light):
+        (probe / name).parent.mkdir(parents=True, exist_ok=True)
+    (probe / heavy).write_text(_cases(1), encoding="utf-8")
+    # xdist runs the crashed test again on the replacement worker, so crash only once.
+    crash = (
+        "import os\nfrom pathlib import Path\n\n\ndef test_crash() -> None:\n"
+        "    marker = Path(__file__).with_suffix('.crashed')\n"
+        "    if not marker.exists():\n        marker.touch()\n        os._exit(1)\n"
+    )
+    (probe / light).write_text(crash + _cases(_TESTS_PER_FILE), encoding="utf-8")
+    nodeids = _run_probe(probe, 1, light, heavy, returncode=1)
+    assert [nodeid for _, nodeid in nodeids] == [f"{heavy}::test_0", f"{light}::test_crash"] + [
+        f"{light}::test_{index}" for index in range(_TESTS_PER_FILE)
+    ]
+
+
+def _heaviest_and_lightest() -> tuple[str, str]:
+    weights = load_weights()
+    heavy = max(weights, key=weights.__getitem__)
+    light = min(weights, key=weights.__getitem__)
+    assert weights[heavy] > weights[light]
+    return heavy, light
 
 
 def test_a_test_outside_the_lease_group_cannot_take_the_qveris_lease(tmp_path: Path) -> None:

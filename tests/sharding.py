@@ -117,10 +117,10 @@ def scope_estimates(nodeids: Iterable[str], weights: Mapping[str, int]) -> dict[
     nodeids = tuple(nodeids)
     counts = Counter(file_of(nodeid) for nodeid in nodeids)
     cost = estimates(counts, weights)
+    shares = Counter((scope_of(nodeid), file_of(nodeid)) for nodeid in nodeids)
     scopes: defaultdict[str, int] = defaultdict(int)
-    for nodeid in nodeids:
-        name = file_of(nodeid)
-        scopes[scope_of(nodeid)] += cost[name] // counts[name]
+    for (scope, name), tests in shares.items():
+        scopes[scope] += cost[name] * tests // counts[name]
     return dict(scopes)
 
 

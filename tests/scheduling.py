@@ -54,4 +54,12 @@ def pytest_xdist_make_scheduler(config: pytest.Config, log: Any) -> LoadGroupSch
             self.workqueue.move_to_end(longest, last=False)
             super()._assign_work_unit(node)
 
+        def remove_node(self, node: Any) -> str | None:  # noqa: ANN401 -- xdist WorkerController
+            # xdist requeues a crashed worker's finished units too; taking one first would
+            # send the replacement worker no tests and leave the run waiting.
+            workload = self.assigned_work[node]
+            for scope in [scope for scope, unit in workload.items() if all(unit.values())]:
+                del workload[scope]
+            return super().remove_node(node)
+
     return FileOrGroupScheduling(config, log)
