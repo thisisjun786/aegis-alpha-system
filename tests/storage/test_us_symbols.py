@@ -16,7 +16,8 @@ from typing import cast
 
 import pytest
 
-from aegis_alpha.storage import maintain_identity, maintain_promotion
+from aegis_alpha.storage import identity as identity_registry
+from aegis_alpha.storage import maintain_identity, maintain_promotion, us_symbols
 from aegis_alpha.storage.identity import (
     mint_instrument,
     parse_registry,
@@ -49,6 +50,7 @@ from aegis_alpha.storage.us_symbols import (
     symbol_class,
 )
 from aegis_alpha.storage.workspace import Workspace, initialize, open_workspace
+from tests.storage.elapsed_support import SteppedClock
 from tests.storage.kr_identity_support import bad_check_digit, eodhd_job, isin, symbol
 from tests.storage.promotion_support import add_source, at, bar, spec
 
@@ -867,7 +869,9 @@ def _untimed(report: dict[str, object]) -> list[dict[str, object]]:
     return [{key: value for key, value in item.items() if key != "seconds"} for item in timings]
 
 
-def test_the_reports_time_each_planned_source_and_each_identity_step(ws: Workspace) -> None:
+def test_the_reports_time_each_planned_source_and_each_identity_step(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     first = _bars(ws, TUE, "AAA.US")
     cutover = _register_base(ws, first["source_id"])
     template = spec([first], cutover, dataset="prices.us.eodhd", decimals=FLOATS,
@@ -886,11 +890,19 @@ def test_the_reports_time_each_planned_source_and_each_identity_step(ws: Workspa
     ]  # fmt: skip
 
     _import_list(ws, WED, [_row("AAA", ISIN_A), _row("NEW", None)])
-    advanced = maintain_identity.advance(ws, apply=True, now_us=_now())
-    steps = cast("dict[str, float]", advanced["step_seconds"])
-    # No KR source is new, so the KR build and registration are skipped and absent.
-    assert set(steps) == {"kr_sources", "us_sources", "us_build", "us_register", "snapshot"}
-    assert all(isinstance(value, float) and value >= 0 for value in steps.values()), steps
+    clock = SteppedClock()
+    with monkeypatch.context() as patched:
+        patched.setattr(maintain_identity, "time", clock)
+        for owner, name, seconds in ((us_symbols, "list_sources", 1.0),
+                                     (us_symbols, "build_from_workspace", 2.0),
+                                     (identity_registry, "register_identities", 4.0),
+                                     (identity_registry, "snapshot_identities", 8.0)):  # fmt: skip
+            patched.setattr(owner, name, clock.charging(seconds, getattr(owner, name)))
+        advanced = maintain_identity.advance(ws, apply=True, now_us=_now())
+    # Each step holds the time of its own calls. No KR source is new, so the KR build and
+    # registration are skipped and absent; the KR step reads the US lists to leave them out.
+    assert advanced["step_seconds"] == {"kr_sources": 1.0, "us_sources": 1.0, "us_build": 2.0,
+                                        "us_register": 4.0, "snapshot": 8.0}  # fmt: skip
     snapshot = cast("dict[str, str]", advanced["snapshot"])
     covered = promote_datasets(ws, apply=True, now_us=20, routes=[ROUTE], identity=snapshot)
     # Planned again for the claim over its date: AAA's row is written, NEW still waits.

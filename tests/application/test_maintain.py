@@ -347,6 +347,8 @@ def test_two_daily_runs_continue_every_chain_and_repeat_nothing(tmp_path: Path) 
     second = world.run()
     assert second["exit_code"] == 0, second["failed_stages"]
     stages = cast("dict[str, dict[str, object]]", second["stages"])
+    # SEC, FRED, FX and price sources each report the rows their generations hold.
+    _timings_match_the_catalog(world.home, stages["promote"])
     assert stages["qveris"]["provider_calls"] == 1
     assert stages["qveris"]["covered"] == 2
     with open_workspace(world.home) as ws:
@@ -761,39 +763,42 @@ def test_the_report_times_each_promoted_source_and_each_identity_step(tmp_path: 
     assert set(steps) == {"kr_sources", "kr_build", "kr_register", "us_sources", "snapshot"}
     assert all(value >= 0 for value in steps.values())
 
-    promote = stages["promote"]
+    timings = _timings_match_the_catalog(world.home, stages["promote"])
+    assert {item["reason"] for item in timings} == {"new"}
+    assert any(item["rows_written"] for item in timings)
+
+
+def _timings_match_the_catalog(home: Path, promote: dict[str, object]) -> list[dict[str, object]]:
+    """The pass's ``source_timings``, checked against its sources and the catalog: one per
+    planned source in run order, and the rows each wrote are those of the generations it
+    published (``dataset_versions.row_count``)."""
     timings = cast("list[dict[str, object]]", promote["source_timings"])
-    runs = cast("list[dict[str, object]]", promote["datasets"])
-    # One timing per planned source, in the order the pass ran them.
-    assert [(item["dataset_id"], item["source_id"], item["status"]) for item in timings] == [
-        (run["dataset_id"], source["source_id"], source["status"])
-        for run in runs
+    sources = [
+        (run, source)
+        for run in cast("list[dict[str, object]]", promote["datasets"])
         for source in cast("list[dict[str, object]]", run["sources"])
     ]
-    assert {item["reason"] for item in timings} == {"new"}
+    assert [(item["dataset_id"], item["source_id"], item["status"], item["steps"])
+            for item in timings] == [
+        (run["dataset_id"], source["source_id"], source["status"],
+         len(cast("list[object]", source["steps"])))
+        for run, source in sources
+    ]  # fmt: skip
     assert all(cast("float", item["seconds"]) >= 0 for item in timings)
-    published = {
-        str(source["source_id"]): [
-            str(step["generation_id"])
-            for step in cast("list[dict[str, object]]", source["steps"])
-            if step.get("published")
-        ]
-        for run in runs
-        for source in cast("list[dict[str, object]]", run["sources"])
-    }
-    with open_workspace(world.home) as ws:
-        written = {
-            source: sum(
-                int(ws.state.execute("SELECT row_count FROM dataset_versions "
-                                     "WHERE generation_id=?", (generation,)).fetchone()[0])
-                for generation in generations
-            )
-            for source, generations in published.items()
-        }  # fmt: skip
-    # The rows a source wrote are the rows of the generations it published.
-    assert {str(item["source_id"]): item["rows_written"] for item in timings} == written
-    assert any(written.values())
     assert all(cast("int", item["rows_read"]) > 0 for item in timings)
+    with open_workspace(home) as ws:
+        written = [
+            sum(
+                int(ws.state.execute("SELECT row_count FROM dataset_versions "
+                                     "WHERE generation_id=?", (step["generation_id"],)
+                                     ).fetchone()[0])
+                for step in cast("list[dict[str, object]]", source["steps"])
+                if step.get("published")
+            )
+            for _, source in sources
+        ]  # fmt: skip
+    assert [item["rows_written"] for item in timings] == written
+    return timings
 
 
 def test_warned_kr_bulk_days_continue_a_history_only_chain_and_the_store_verifies(

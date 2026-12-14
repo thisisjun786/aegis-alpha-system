@@ -171,18 +171,18 @@ def _advance_us(
         return {"new_sources": 0, "registry": "no_new_sources"}, False
     earlier = {item: at for item, at in lists.items() if item not in fresh}
     built, read = us_symbols.build_from_workspace(workspace, fresh, earlier)
-    lap("us_build")
     report: dict[str, object] = {"new_sources": len(fresh), "inputs": len(fresh),
                                  "veto_sources": read, **built.report()}  # fmt: skip
+    lap("us_build")
     if not built.assertions and not built.identifiers:
         report["registry"] = "no_new_claims"
         return report, False
     raw = canonical_json_bytes(built.document())
     document = identity.decode_registry(raw, expected_file_sha256=hashlib.sha256(raw).hexdigest())
     result = identity.register_identities(workspace.state, document, apply=apply)
-    lap("us_register")
     report["registry"] = {"document_sha256": hashlib.sha256(raw).hexdigest(),
                           "registration": result}  # fmt: skip
+    lap("us_register")
     added = result.get("new")
     return report, apply and isinstance(added, dict) and any(added.values())
 
@@ -195,7 +195,6 @@ def advance(workspace: Workspace, *, apply: bool, now_us: int) -> dict[str, obje
     newest = _newest_snapshot(workspace)
     linked = _linked(workspace)
     sources, skipped = _sources(workspace)
-    lap("kr_sources")
     report["skipped_sources"] = skipped
     since = None if newest is None else newest[1]
     fresh = {
@@ -203,6 +202,7 @@ def advance(workspace: Workspace, *, apply: bool, now_us: int) -> dict[str, obje
         for slot, items in sources.items()
     }
     report["new_sources"] = {slot: len(items) for slot, items in fresh.items()}
+    lap("kr_sources")
     registered = False
     if not any(fresh.values()):
         report["registry"] = "no_new_sources"
@@ -220,18 +220,18 @@ def advance(workspace: Workspace, *, apply: bool, now_us: int) -> dict[str, obje
         )
         raw = built.raw()
         document = identity.decode_registry(raw, expected_file_sha256=built.sha256())
-        lap("kr_build")
-        result = identity.register_identities(workspace.state, document, apply=apply)
-        lap("kr_register")
-        report["registry"] = {
+        summary = {
             "inputs": {slot: len(items) for slot, items in inputs.items()},
             "document_sha256": built.sha256(),
             **{key: built.report()[key] for key in ("issuers", "instruments", "assertions",
                                                     "unresolved_count", "withdrawn_count")},
-            "registration": result,
         }  # fmt: skip
+        lap("kr_build")
+        result = identity.register_identities(workspace.state, document, apply=apply)
+        report["registry"] = {**summary, "registration": result}
         added = result.get("new")
         registered = apply and isinstance(added, dict) and any(added.values())
+        lap("kr_register")
     us, us_registered = _advance_us(workspace, apply=apply, since=since, lap=lap)
     report["us_symbols"] = us
     registered = registered or us_registered
