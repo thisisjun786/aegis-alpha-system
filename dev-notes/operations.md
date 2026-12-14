@@ -637,7 +637,7 @@ compact는 새로 쓴 루트를 항상 deep으로 검증한다.
 | 멤버십·전략·문서·run·catalog | 모두 | 모두 |
 | 승격·봉인 chain | 모든 leaf | 새 generation을 포함한 chain만, 나머지는 chain만 걷는다 |
 | 시장 행 감사 | 전체 | core catalog, 모든 marker의 도메인, 모든 flag의 marker는 그대로. 행은 새 generation의 행 수·다른 도메인 행·flag만 (도메인 전체 감사와 `--deep` 중복 감사는 전체 검증만) |
-| 원천 테이블 | 모든 원천 | 새 원천만. 모든 marker의 intent·은퇴·link는 검사 |
+| 원천 테이블 | 모든 원천 | 새 원천의 테이블과 content ID 문서만. 모든 marker의 intent·은퇴·link 행은 검사 |
 | raw 파일 | 모든 `source_files` | 새 snapshot의 파일만 |
 
 이전 보고에서 `coverage`를 쓸 수 없는 이유(`scope_fallback`): `no_previous_report`(파일 없음·읽을 수 없음·1 MiB 초과),
@@ -650,6 +650,10 @@ generation·원천·원천 파일 수), 다음 실행이 쓸 `coverage`, 단계�
 보이는 cgroup v2의 `memory.current`·`memory.swap.current`·`memory.stat` anon/file, 그 밖에서는 `getrusage` 최대 RSS,
 DuckDB `duckdb_memory()` 합계, 이미 import된 PyArrow 풀을 담고, 읽을 수 없는 항목은 키 없이 뺀다. 나머지 키와 값은 전체
 검증과 같고, 범위 보고도 다음 `--since`의 입력이 된다.
+
+읽기 전용으로 연 `db verify`는 시장 행 감사가 끝나면 market 연결을 닫고 같은 파일을 다시 열어 DuckDB가 쥔 테이블
+블록을 돌려준다. 파일의 장치·inode·메타데이터나 `store_info`가 승인 때와 다르면 거부한다. `backup`·`compact`·`migrate`처럼
+쓰기 연결로 검증하는 명령은 연결을 닫지 않는다.
 
 `--since`가 건너뛴 기록은 이전 보고 뒤의 손상을 다음 전체 검증까지 알리지 않는다. 보고는 새 파일로 쓴 뒤 이름을
 바꾼다. `--since`가 읽는 파일로 stdout을 리디렉션하면 읽기 전에 파일이 비어 전체 검증으로 돌아간다. 매일 `--since`,
