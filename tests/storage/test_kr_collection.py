@@ -355,7 +355,48 @@ def test_a_kind_answer_that_is_not_the_listing_table_is_refused(ws: Workspace) -
     result = kr_collection.collect_kind(ws, kind, clock=_clock())
     lists = cast("list[dict[str, object]]", result["lists"])
     assert [item["status"] for item in lists] == ["refused", "committed"]
+    assert result["outcome_classes"] == {"failed": 1, "empty": 0, "transient": 0}
     assert kr_collection.kind_codes(ws) is None
+
+
+@pytest.mark.parametrize(
+    ("http_status", "outcome_class"),
+    [(500, "transient"), (503, "transient"), (429, "transient"), (310, "transient"),
+     (403, "failed"), (400, "failed"), (404, "failed")],
+)  # fmt: skip
+def test_a_kind_answer_that_is_not_ok_is_counted_by_its_status(
+    ws: Workspace, http_status: int, outcome_class: str
+) -> None:
+    kind = _kind_provider()
+    kind.kind["kosdaqMkt"] = (http_status, b"synthetic error page")
+    result = kr_collection.collect_kind(ws, kind, clock=_clock())
+    lists = cast("list[dict[str, object]]", result["lists"])
+    assert [(item["status"], item["http_status"]) for item in lists] == [
+        ("failed", http_status),
+        ("committed", 200),
+    ]
+    assert result["outcome_classes"] == {"failed": 0, "empty": 0, "transient": 0} | {
+        outcome_class: 1
+    }
+    assert _ledger(ws) == ({"succeeded": 2}, {"charged": 2, "reserved": 2})
+
+
+def test_each_kind_list_is_counted_in_its_own_class(ws: Workspace) -> None:
+    kind = _kind_provider()
+    kind.kind["kosdaqMkt"] = (403, b"Forbidden")
+    kind.kind["stockMkt"] = (503, b"Service Unavailable")
+    result = kr_collection.collect_kind(ws, kind, clock=_clock())
+    assert result["outcome_classes"] == {"failed": 1, "empty": 0, "transient": 1}
+
+
+def test_a_kind_call_without_an_answer_is_uncertain_and_transient(ws: Workspace) -> None:
+    kind = _kind_provider()
+    kind.fail.add("kosdaqMkt")
+    result = kr_collection.collect_kind(ws, kind, clock=_clock())
+    lists = cast("list[dict[str, object]]", result["lists"])
+    assert [item["status"] for item in lists] == ["uncertain", "committed"]
+    assert result["outcome_classes"] == {"failed": 0, "empty": 0, "transient": 1}
+    assert _ledger(ws)[0] == {"succeeded": 1, "uncertain": 1}
 
 
 def test_cli_plans_without_calls_and_runs_with_a_private_key(
@@ -385,6 +426,12 @@ def test_cli_plans_without_calls_and_runs_with_a_private_key(
     monkeypatch.setattr("aegis_alpha.data.opendart.urllib_transport", _kind_provider)
     assert main(["collect", "kind", "run", "--home", str(root)]) == 0
     assert json.loads(capsys.readouterr().out)["exit_code"] == 0
+    for http_status, code in ((503, 0), (403, 1)):
+        answers = _kind_provider()
+        answers.kind["kosdaqMkt"] = (http_status, b"synthetic error page")
+        monkeypatch.setattr("aegis_alpha.data.opendart.urllib_transport", lambda a=answers: a)
+        assert main(["collect", "kind", "run", "--home", str(root)]) == code
+        assert json.loads(capsys.readouterr().out)["exit_code"] == code
 
 
 def test_a_commit_left_without_its_completion_is_finished_not_committed_again(

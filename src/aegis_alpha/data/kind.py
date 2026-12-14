@@ -7,6 +7,10 @@ the shape ``storage.kr_identity.kind_unit`` reads (request ``source_id``, HTTP s
 response size and SHA-256, retrieval instant), so a collected list commits as a
 ``kind-listings`` content source that ``kind.listings@1`` and ``kind.industry@1``/``@2``
 read.
+
+A list that does not commit is ``transient`` when KIND answered HTTP 5xx or 429, when the
+transport refused its redirect (310), or when the call got no answer; the next run asks it
+again. Any other answer that does not commit is ``failed`` (``data.collection_outcome``).
 """
 
 from __future__ import annotations
@@ -16,11 +20,13 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
+from aegis_alpha.data import collection_outcome
 from aegis_alpha.data.opendart import HttpAnswer, canonical, instant
 
 if TYPE_CHECKING:
     from datetime import datetime
 
+    from aegis_alpha.data.collection_outcome import OutcomeClass
     from aegis_alpha.data.opendart import Clock, Transport
 
 RECEIPT_FORMAT: Final = "aas-kind-receipt-v1"
@@ -28,6 +34,7 @@ URL: Final = "https://kind.krx.co.kr/corpgeneral/corpList.do"
 REFERER: Final = "https://kind.krx.co.kr/corpgeneral/corpList.do?method=loadInitPage"
 MARKETS: Final = {"kind-kospi": "stockMkt", "kind-kosdaq": "kosdaqMkt"}
 LISTS: Final = tuple(sorted(MARKETS))
+TRANSIENT_STATUSES: Final = frozenset({310, 429})
 
 
 def form(list_id: str) -> bytes:
@@ -70,6 +77,13 @@ class KindResponse:
                         "size_bytes": len(body)},
             }
         ).encode()  # fmt: skip
+
+
+def failure_class(http_status: int | None) -> OutcomeClass:
+    """The class of a list that did not commit; ``None`` is a call that got no answer."""
+    if http_status is None or http_status in TRANSIENT_STATUSES:
+        return "transient"
+    return collection_outcome.failure_class(http_status)
 
 
 def fetch(list_id: str, transport: Transport, clock: Clock) -> KindResponse:

@@ -90,9 +90,9 @@ def execute(args: argparse.Namespace) -> dict[str, object]:
                 home, writable=True, strategy_write=True, require_strategies=False
             ) as workspace:
                 result = collect_kind(workspace, urllib_transport(), clock=utc_now)
-            lists = cast("list[dict[str, object]]", result["lists"])
-            failed = any(item.get("status") != "committed" for item in lists)
-            return result | {"exit_code": int(failed)}
+            # A transient list is asked again by the next run; a failed one needs a look.
+            failed = cast("dict[str, int]", result["outcome_classes"])["failed"]
+            return result | {"exit_code": int(failed > 0)}
         if args.dart_command == "plan":
             today = args.today or seoul_day(utc_now())
             if args.legacy_root is not None:

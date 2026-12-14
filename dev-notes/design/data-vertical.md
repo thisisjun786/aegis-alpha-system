@@ -1463,7 +1463,9 @@ attempt, HTTP 상태, 보존 header(`content-type`·`date`·`retry-after`), 요�
 응답 크기·SHA-256, 요청·수집 시각)를 `raw/`에 둔 뒤 그 둘을 [KR 등록](#kr-등록)의 `kind-listings` 원천
 하나로 commit한다. 원장 provider는 `kind`, dataset은 `identity.kr.kind`다. 상장법인목록 표가 아닌 답은
 `FAILED`로 정산하고 거부를 보고하며 bytes만 남긴다. KIND는 quota가 없으므로 commit 전에 멈춘 실행의 목록은
-다음 실행이 다시 받는다.
+다음 실행이 다시 받는다. commit되지 않은 목록은 `outcome_classes`(`data.collection_outcome`)로 센다. HTTP 5xx·429,
+transport가 거부한 redirect(310), 답을 받지 못한 호출(원장 `uncertain`)은 `transient`, 그 밖의 답(403 같은 거부, 다른
+4xx, 상장법인목록 표가 아닌 답)은 `failed`다. `failed` 목록만 KIND를 멈춘 공급자로 만든다(종료 코드 1).
 
 **legacy 원장 재생.** `aas collect dart plan --legacy-root DIR`은 설치본을 열지 않고 legacy 수집 디렉터리의
 `attempts.jsonl`이 나열한 요청마다 `receipts/<fingerprint>.json`의 결과와 수집 시각(검증 문서
@@ -1931,7 +1933,7 @@ dataset별 테이블 수로 남는다. KR route는 `@1` 그대로이고, 받는 
 정확한 bytes를 `raw/`에, 같은 bytes를 `<runtime>/maintain-report.json`에 둔다. `stage_resources`는 단계마다
 걸린 초, 그 단계 동안 프로세스의 최대 RSS, 프로세스 cgroup v2의 단계 중 최대·현재 메모리, anon, file, swap(단계 중
 최대 swap 포함)을 담는다. 읽을 수 없는 값은 null이고 측정은 실행을 실패시키지 않는다. 종료 코드는 모든 단계가
-끝나면(예산 소진 포함) 0, 단계가 실패했거나 공급자가 거부로 멈췄으면 1, Qveris가 정산이나 격리가 필요한 불확실한
+끝나면(예산 소진 포함) 0, 단계가 실패했거나 공급자가 거부로 멈췄으면(KIND는 `failed` 목록이 있으면) 1, Qveris가 정산이나 격리가 필요한 불확실한
 유료 호출로 멈췄으면 2다. `plan`은 설치본을 읽기 전용으로 열어 같은 단계를 계획만 한다. 자격 증명을 읽지 않고
 공급자를 부르지 않으며 쓰지 않는다. `--promotions`는 새 원천마다의 승격 계획까지 현재 head에 대해 계산한다.
 
@@ -3523,3 +3525,7 @@ checksum은 테스트에 기록된 값으로 고정된다.
 | DV-644 | 유지보수 identity의 `step_seconds`는 실행한 단계마다 그 단계가 부른 일의 초를 싣고(KR·US 빌드와 등록, snapshot), 건너뛴 단계는 키가 없으며, 다시 계획된 대기 원천의 이유는 `scoped_key_changed`다 | `tests/storage/test_us_symbols.py::test_the_reports_time_each_planned_source_and_each_identity_step` | 구현 |
 | DV-645 | `aas maintain run` 보고 파일에 시간 필드가 실리고, 원천마다 쓴 행은 그 원천이 게시한 generation의 `row_count` 합이다. 기존 키와 종료 코드는 그대로다 | `tests/application/test_maintain.py::test_the_report_times_each_promoted_source_and_each_identity_step` | 구현 |
 | DV-646 | 계수 있는 직전 행이, 아니면 바로 앞 행이 다른 part에 있는 `norgate.capital_adjustments@1` 사건은 자기 원천을 유지하고 그 행의 `sl:` 연결과 행 해시를 `evidence_source` 플래그로 남기며 두 연결 시각 중 늦은 쪽을 수집 시각으로 쓴다(비인접 `invalid` 사건 포함). 이웃이 같은 part에 있는 사건은 그 플래그가 없고, 비율과 `value_state`는 바뀌지 않는다 | `tests/storage/test_us_actions.py::test_norgate_capital_step_from_another_part_records_both_sources` | 구현 |
+| DV-647 | KIND 목록의 HTTP 5xx·429·310 답은 `transient`, 403·400·404 답은 `failed`로 세고, 목록 항목의 `status`·`http_status`와 원장 기록은 그대로다 | `tests/storage/test_kr_collection.py::test_a_kind_answer_that_is_not_ok_is_counted_by_its_status` | 구현 |
+| DV-648 | 답을 받지 못한 KIND 호출은 원장과 목록 항목에서 `uncertain`이고 `transient`로 센다 | `tests/storage/test_kr_collection.py::test_a_kind_call_without_an_answer_is_uncertain_and_transient` | 구현 |
+| DV-649 | 유지보수 보고의 `outcome_classes`는 kind에도 같은 키로 그 단계의 수를 싣고, `transient` KIND 목록(5xx·429·310·답 없음)은 KIND를 멈춘 공급자로 만들지 않아 종료 코드가 0이다 | `tests/application/test_maintain.py::test_a_transient_kind_failure_is_counted_and_does_not_stop_the_run` | 구현 |
+| DV-650 | `failed` KIND 목록(403·400·404, 상장법인목록 표가 아닌 답)은 KIND를 `stopped_providers`에 넣고 유지보수 종료 코드 1을 낸다 | `tests/application/test_maintain.py::test_a_failed_kind_answer_is_counted_and_stops_kind` | 구현 |

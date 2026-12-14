@@ -1452,8 +1452,10 @@ aas collect kind run [--home HOME]
 commit에는 `pyarrow`(legacy extra)가 필요하다.
 
 `kind run`은 KIND 유가증권·코스닥 상장법인목록을 받아 각각 `kind-listings-<hex>` 원천으로 commit한다. 두
-목록이 모두 commit되면 다음 `dart` 계획은 그 단축코드의 회사로 좁혀진다. 목록 하나라도 commit되지 않으면
-종료 코드 1이다.
+목록이 모두 commit되면 다음 `dart` 계획은 그 단축코드의 회사로 좁혀진다. commit되지 않은 목록은 보고의
+`outcome_classes`에서 HTTP 5xx·429, 거부한 redirect(310), 답을 받지 못한 호출이면 `transient`, 그 밖의 답(403 같은
+거부, 다른 4xx, 상장법인목록 표가 아닌 답)이면 `failed`로 센다. `failed` 목록이 있으면 종료 코드 1이고,
+`transient` 목록만 있으면 0이다(다음 실행이 다시 받는다).
 
 첫 `dart run` 전에 `kind run`으로 두 목록을 commit한다. 두 목록이 없으면 계획은 corp code 목록에서 종목코드가
 있는 모든 회사(상장폐지·코넥스 포함)를 묻고 보고서의 `kind_filter`가 `false`다. `dart plan`으로
@@ -1579,12 +1581,14 @@ US 종목 목록의 하루 단위 claim 증분, dataset chain 승격, head·wate
 group은 [Qveris 원문 수집](#명시한-job의-수집과-적재)의 `quarantine`으로 사유와 함께 격리한다. 격리된 요청은
 다음 날 새 job으로 다시 묻는다.
 
-보고의 `outcome_classes`는 이번 실행에서 돌린 수집기(`dart`, `sec`, `fred`, `qveris`)마다 완료되지 않은 답을
+보고의 `outcome_classes`는 이번 실행에서 돌린 수집기(`kind`, `dart`, `sec`, `fred`, `qveris`)마다 완료되지 않은 답을
 같은 키 `failed`·`empty`·`transient`로 센다(각 공급자 단계에도 같은 값이 있다). `empty`는 공급자가 없다고 답한 것
 (FRED의 "does not exist"와 최신 vintage로 확인한 빈 창, SEC 404, OpenDART `013`, Qveris의 정산된 무과금 빈 답),
-`transient`는 빈 답으로 읽히지 않은 HTTP 5xx(Qveris는 execution ID 없이 5xx를 받은 미정산 page), `failed`는 그 밖의
-완료되지 않은 답(거부, 읽을 수 없는 본문, Qveris의 정산된 실패)이다. 공급자 고유 사유는 영수증의 사유로 남고, 답을
-받지 못한 호출은 `uncertain`으로 따로 센다. 이 분류는 재시도·대기·과금 규칙을 바꾸지 않는다. 필드가 추가된 것이라
+`transient`는 빈 답으로 읽히지 않은 HTTP 5xx(Qveris는 execution ID 없이 5xx를 받은 미정산 page, KIND는 5xx·429·
+거부한 redirect 310·답을 받지 못한 호출), `failed`는 그 밖의 완료되지 않은 답(거부, 읽을 수 없는 본문, Qveris의 정산된
+실패)이다. 공급자 고유 사유는 영수증의 사유로 남고, KIND 밖에서 답을 받지 못한 호출은 `uncertain`으로 따로 센다. KIND는
+`failed` 목록이 있을 때만 `stopped_providers`에 들고 종료 코드 1을 만들며, `transient` 목록은 다음 실행이 다시 받는다.
+이 분류는 재시도·대기·과금 규칙을 바꾸지 않는다. 필드가 추가된 것이라
 스키마 이름은 `aas-maintain-report-v1` 그대로다.
 
 `plan`은 읽기 전용으로 같은 단계를 계획한다. 자격 증명을 읽지 않고 공급자를 부르지 않는다. 공급자별 계획(KR은

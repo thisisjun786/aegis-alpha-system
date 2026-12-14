@@ -676,13 +676,60 @@ def test_the_report_counts_failed_empty_and_transient_for_dart(tmp_path: Path) -
     world.dart.answers[("00000101", "2025", "11012", "CFS")] = (503, b"Service Unavailable")
     report = world.run()
     classes = _outcome_classes(report)
-    assert set(classes) == {"dart", "qveris"}
+    assert set(classes) == {"kind", "dart", "qveris"}
+    assert classes["kind"] == {"failed": 0, "empty": 0, "transient": 0}
     dart = cast("dict[str, dict[str, object]]", report["stages"])["dart"]
     # Every statement answer but the completed one and the 5xx is OpenDART's 013.
     no_data = cast("dict[str, int]", dart["outcomes"])["NO_DATA"]
     assert classes["dart"] == {"failed": 0, "empty": no_data, "transient": 1}
     assert no_data > 0
     assert classes["qveris"] == {"failed": 0, "empty": 0, "transient": 0}
+
+
+def _kind_only(tmp_path: Path, kosdaq: tuple[int, bytes] | None) -> dict[str, object]:
+    """A run that asks KIND alone; ``None`` gives the KOSDAQ list no answer."""
+    home = tmp_path / "aas"
+    initialize(home)
+    _, kospi = kind_listing([("합성전자", "000101", "2001-01-02")], list_id="kind-kospi")
+    provider = FakeProvider(kind={"stockMkt": (200, kospi), "kosdaqMkt": kosdaq or (200, b"")})
+    if kosdaq is None:
+        provider.fail.add("kosdaqMkt")
+    config = MaintainConfig(jobs_enabled=True, kind=True)
+    with open_workspace(home, writable=True, strategy_write=True) as workspace:
+        return run_maintenance(
+            workspace, config, Ports(kind=lambda: provider), clock=FakeClock(SEOUL_DAY1)
+        )
+
+
+@pytest.mark.parametrize(
+    "kosdaq",
+    [(500, b"Internal Server Error"), (503, b"Service Unavailable"), (429, b"Too Many Requests"),
+     (310, b""), None],
+    ids=["500", "503", "429", "310-redirect", "transport-error"],
+)  # fmt: skip
+def test_a_transient_kind_failure_is_counted_and_does_not_stop_the_run(
+    tmp_path: Path, kosdaq: tuple[int, bytes] | None
+) -> None:
+    report = _kind_only(tmp_path, kosdaq)
+    assert _outcome_classes(report) == {"kind": {"failed": 0, "empty": 0, "transient": 1}}
+    assert report["stopped_providers"] == []
+    assert (report["status"], report["exit_code"]) == ("succeeded", 0), report["failed_stages"]
+
+
+@pytest.mark.parametrize(
+    "kosdaq",
+    [(403, b"Forbidden"), (400, b"Bad Request"), (404, b"Not Found"),
+     (200, "<html><table></table></html>".encode("euc-kr"))],
+    ids=["403", "400", "404", "not-the-listing-table"],
+)  # fmt: skip
+def test_a_failed_kind_answer_is_counted_and_stops_kind(
+    tmp_path: Path, kosdaq: tuple[int, bytes]
+) -> None:
+    report = _kind_only(tmp_path, kosdaq)
+    assert _outcome_classes(report) == {"kind": {"failed": 1, "empty": 0, "transient": 0}}
+    assert report["stopped_providers"] == ["kind"]
+    assert (report["status"], report["exit_code"]) == ("partial", 1)
+    assert report["failed_stages"] == []
 
 
 def test_new_kr_listings_advance_identity_and_every_kr_chain(tmp_path: Path) -> None:
