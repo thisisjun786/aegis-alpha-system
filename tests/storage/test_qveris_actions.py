@@ -525,6 +525,25 @@ def test_a_warned_kr_action_day_is_promoted_flagged_and_yields_to_a_clean_answer
     ]
 
 
+def test_held_us_action_and_fx_tables_no_route_reads_are_reported_unmapped(
+    ws: Workspace, tmp_path: Path
+) -> None:
+    # Warned US action days and a warned FX history: each commits its rows as a held table.
+    replay(ws, tmp_path / "splits", bulk_job("US", "splits", EX.isoformat()),
+           [_split("AAA", "US", "2/1")], warning=True)  # fmt: skip
+    for day, code in ((EX, "BBB"), (NEXT, "CCC")):
+        row = {**_dividend(code, "US", "0.5"), "date": day.isoformat()}
+        replay(ws, tmp_path / code, bulk_job("US", "dividends", day.isoformat()), [row],
+               warning=True)  # fmt: skip
+    replay(ws, tmp_path / "fx", fx_job(), _fx_rows(("2026-08-31", 1385.25)), warning=True)
+    # A warned KR day is read by the KR held route, so it is not unmapped.
+    replay(ws, tmp_path / "kr", bulk_job("KQ", "dividends", EX.isoformat()),
+           [_dividend("654321", "KQ", 50, unadjustedValue=50)], warning=True)  # fmt: skip
+    routes = [route for route in ROUTES if route.dataset_id in NEW_DATASETS]
+    report = promote_datasets(ws, apply=True, now_us=1, routes=routes)
+    assert report["unmapped"] == {"actions.us.eodhd": 3, "fx.usdkrw.eodhd": 1}
+
+
 def test_the_held_action_mappers_read_the_warned_rows_as_the_clean_mappers_do() -> None:
     held: list[dict[str, object]] = [
         {"reason": "provider_reported_partial", "source_row_json": json.dumps(row)}

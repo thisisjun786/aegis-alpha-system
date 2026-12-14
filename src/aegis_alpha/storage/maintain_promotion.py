@@ -182,6 +182,7 @@ _KR_PARTIAL: Final = f"reason = 'provider_reported_partial' AND {_EXCHANGE} IN (
 _KR_BULK_ARGS: Final = {"currencies": dict(KR_CURRENCIES)}
 # A held exchange-day action row names its exchange ``exchange``, not ``exchange_short_name``.
 _HELD_ACTION: Final = "CASE WHEN json_valid(source_row_json) THEN source_row_json END"
+_US_ACTION: Final = f"json_extract_string({_HELD_ACTION}, '$.exchange') = 'US'"
 _KR_ACTION_PARTIAL: Final = (
     "reason = 'provider_reported_partial' AND "
     f"json_extract_string({_HELD_ACTION}, '$.exchange') IN ('KO', 'KQ')"
@@ -583,6 +584,11 @@ ROUTES: Final = (
 UNMAPPED: Final = (
     ("prices.us.eodhd", "qveris-bulk-quarantine-", "quarantine",
      f"{_EXCHANGE} = 'US' AND NOT coalesce(({_US_ADMITTED}), false)"),
+    # No route reads a held US exchange-day action row or any held FX row.
+    ("actions.us.eodhd", "qveris-splits-quarantine-", "quarantine", _US_ACTION),
+    ("actions.us.eodhd", "qveris-dividends-quarantine-", "quarantine", _US_ACTION),
+    # A held FX row names no pair; the one collected FX dataset counts its tables.
+    ("fx.usdkrw.eodhd", "qveris-fx-history-quarantine-", "quarantine", None),
 )  # fmt: skip
 
 

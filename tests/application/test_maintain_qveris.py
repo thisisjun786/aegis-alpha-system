@@ -317,7 +317,11 @@ def _ko(code: str, day: date, **values: object) -> dict[str, object]:
 
 def _warned(root: Path, day: date, observed: date, rows: list[object], **counts: object) -> None:
     """Replay one warned KO bulk download of ``day`` asked on ``observed``."""
-    job = daily_job("KO", "prices", day, observed)
+    _warned_job(root, daily_job("KO", "prices", day, observed), rows, **counts)
+
+
+def _warned_job(root: Path, job: QverisJob, rows: list[object], **counts: object) -> None:
+    """Replay one warned ask of ``job``."""
     acquire_jobs((job,), root, WarnedQveris({job.parameters_json: rows}, account_key(root),
                                             counts))  # fmt: skip
 
@@ -341,7 +345,7 @@ def test_a_warned_ask_with_held_rows_is_asked_again_and_its_reasons_are_counted(
     assert (plan.covered, plan.partial) == (0, 1)  # Monday: all rows passed, not asked again
     report = plan.report()
     assert cast("dict[str, int]", report["reasons"])["partial_retry"] == 1
-    assert report["warnings"] == {
+    counted = {
         "asks": 2,
         "decisions": {"partial": 1, "partial_retry": 1},
         "held_rows": 1,
@@ -353,6 +357,7 @@ def test_a_warned_ask_with_held_rows_is_asked_again_and_its_reasons_are_counted(
              "counts_equal": 1, "counts_differ": 0, "counts_unknown": 0},
         ],
     }  # fmt: skip
+    assert report["warnings"] == {**counted, "by_dataset": {"KR:prices": counted}}
 
 
 def test_differing_result_counts_ask_again_and_back_off_like_failures(tmp_path: Path) -> None:
@@ -391,6 +396,67 @@ def test_an_unjudged_warned_ask_is_counted_unclassified_and_not_asked_again(
         {"reason_code": "unclassified", "provider_status_code": "unclassified", "pages": 1,
          "counts_equal": 0, "counts_differ": 0, "counts_unknown": 1}
     ]  # fmt: skip
+
+
+def test_no_warned_ask_reports_zero_warnings_and_no_dataset(tmp_path: Path) -> None:
+    root = tmp_path / "raw"
+    _ask(root, _prices(MON, TUE), "completed")
+    assert plan_requests(root, POLICY, today=TODAY).report()["warnings"] == {
+        "asks": 0, "decisions": {}, "held_rows": 0, "unjudged": 0, "by_reason": [],
+        "by_dataset": {},
+    }  # fmt: skip
+
+
+def _pages(code: str, *, equal: int = 0, differ: int = 0, unknown: int = 0) -> dict[str, object]:
+    return {"reason_code": "provider.error" if code != "unclassified" else code,
+            "provider_status_code": code, "pages": equal + differ + unknown,
+            "counts_equal": equal, "counts_differ": differ, "counts_unknown": unknown}  # fmt: skip
+
+
+def test_warnings_are_counted_per_dataset_and_their_totals_are_unchanged(tmp_path: Path) -> None:
+    root = tmp_path / "raw"
+    # KR prices: Monday passes; Tuesday holds one row whose low is above its open.
+    _warned(root, MON, TUE, [_ko("000101", MON)], provider_status_code=118000)
+    _warned(root, TUE, WED, [_ko("000101", TUE), _ko("000202", TUE, low=13)],
+            provider_status_code=60310)  # fmt: skip
+    # US prices: every row passes, but the provider counted fewer valid rows than it returned.
+    us_row = {"code": "AAA", "exchange_short_name": "US", **bar(MON.isoformat())}
+    _warned_job(root, daily_job("US", "prices", MON, TUE), [us_row], provider_status_code=118000,
+                raw_result_count=3, valid_result_count=2)  # fmt: skip
+    # KR dividends pass; a US split's ratio has a zero denominator and is held.
+    dividend = {"code": "000101", "exchange": "KO", "date": MON.isoformat(), "dividend": "100",
+                "currency": "KRW"}  # fmt: skip
+    _warned_job(root, daily_job("KO", "dividends", MON, TUE), [dividend],
+                provider_status_code=60310)  # fmt: skip
+    split = {"code": "AAA", "exchange": "US", "date": MON.isoformat(), "split": "2/0"}
+    _warned_job(root, daily_job("US", "splits", MON, TUE), [split], provider_status_code=60310)
+    # A US dividends ask whose rows cannot be read for judging.
+    _ask(root, daily_job("US", "dividends", MON, TUE), "warned")
+    policy = QverisPolicy(exchanges=("KO", "US"), datasets=("prices", "splits", "dividends"),
+                          since={"KO": MON, "US": MON})  # fmt: skip
+    report = plan_requests(root, policy, today=TODAY).report()
+    warnings = cast("dict[str, object]", report["warnings"])
+    assert {key: value for key, value in warnings.items() if key != "by_dataset"} == {
+        "asks": 6,
+        "decisions": {"partial": 3, "partial_retry": 3},
+        "held_rows": 2,
+        "unjudged": 1,
+        "by_reason": [_pages("118000", equal=1, differ=1), _pages("60310", equal=3),
+                      _pages("unclassified", unknown=1)],
+    }  # fmt: skip
+    assert warnings["by_dataset"] == {
+        "KR:dividends": {"asks": 1, "decisions": {"partial": 1}, "held_rows": 0, "unjudged": 0,
+                         "by_reason": [_pages("60310", equal=1)]},
+        "KR:prices": {"asks": 2, "decisions": {"partial": 1, "partial_retry": 1},
+                      "held_rows": 1, "unjudged": 0,
+                      "by_reason": [_pages("118000", equal=1), _pages("60310", equal=1)]},
+        "US:dividends": {"asks": 1, "decisions": {"partial": 1}, "held_rows": 0, "unjudged": 1,
+                         "by_reason": [_pages("unclassified", unknown=1)]},
+        "US:prices": {"asks": 1, "decisions": {"partial_retry": 1}, "held_rows": 0,
+                      "unjudged": 0, "by_reason": [_pages("118000", differ=1)]},
+        "US:splits": {"asks": 1, "decisions": {"partial_retry": 1}, "held_rows": 1,
+                      "unjudged": 0, "by_reason": [_pages("60310", equal=1)]},
+    }  # fmt: skip
 
 
 # --- transient errors: 5xx, no execution ID, no usage event -----------------------------------
