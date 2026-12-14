@@ -385,6 +385,12 @@ def test_equivalence_digest_is_rowset_v1_of_typed_cells(writable: Workspace) -> 
         (pa.field("x", pa.uint64()), [1, 2**63], "values_not_encodable"),
         (pa.field("x", pa.binary()), [b"a", b"b"], "column_type_unsupported"),
         (pa.field("x", pa.timestamp("ns")), [1_000, 1_001], "values_not_encodable"),
+        # The largest int64 instant is DuckDB's infinity, which has no epoch value.
+        (pa.field("x", pa.timestamp("us")), [1, 2**63 - 1], "values_not_encodable"),
+        (pa.field("x", pa.timestamp("ns")), [1_000, 2**63 - 1], "values_not_encodable"),
+        # Day 2932897 is 10000-01-01; the largest int32 day is DuckDB's infinity.
+        (pa.field("x", pa.date32()), [0, 2_932_897], "values_not_encodable"),
+        (pa.field("x", pa.date32()), [0, 2**31 - 1], "values_not_encodable"),
     ],
 )
 def test_values_without_an_exact_rowset_form_refuse_the_group(

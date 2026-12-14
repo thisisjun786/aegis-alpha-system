@@ -449,14 +449,24 @@ def _rowset_column(data_type: str, column: str) -> tuple[str, str] | None:  # no
     if data_type in {"FLOAT", "DOUBLE"}:
         return "float", f"CAST({quoted} AS DOUBLE)"
     if data_type == "DATE":
-        return "date", quoted
+        # The rowset date is ten ISO characters; any other day (infinity, a five-digit or
+        # BC year) has no such form and refuses the group.
+        return "date", (
+            f"CASE WHEN {quoted} IS NULL OR {quoted} BETWEEN DATE '0001-01-01' "
+            f"AND DATE '9999-12-31' THEN {quoted} "
+            "ELSE CAST(error('date outside the rowset range') AS DATE) END"
+        )
+    # An infinite timestamp has no instant (epoch_us gives NULL); it refuses the group.
+    infinite = f"WHEN NOT isfinite({quoted}) THEN CAST(error('timestamp is not finite') AS BIGINT) "
     if data_type in {"TIMESTAMP", "TIMESTAMP WITH TIME ZONE", "TIMESTAMP_MS", "TIMESTAMP_S"}:
-        return "utc_us", f"epoch_us({quoted})"
+        return "utc_us", (
+            f"CASE WHEN {quoted} IS NULL THEN NULL {infinite}ELSE epoch_us({quoted}) END"
+        )
     if data_type == "TIMESTAMP_NS":
         # Exact only on whole microseconds; any other instant refuses the group.
         nanoseconds = f"epoch_ns({quoted})"
         return "utc_us", (
-            f"CASE WHEN {quoted} IS NULL THEN NULL "
+            f"CASE WHEN {quoted} IS NULL THEN NULL {infinite}"
             f"WHEN {nanoseconds} % 1000 = 0 THEN {nanoseconds} // 1000 "
             "ELSE CAST(error('timestamp below microsecond precision') AS BIGINT) END"
         )
@@ -525,7 +535,8 @@ def _side_digest(  # noqa: PLR0913 -- one side's exact hashing inputs
 
     Every cell takes its exact typed form: integers as ``int``, binary64 (and widened
     binary32) as ``float``, timestamps as UTC microseconds, decimals at scale 12. A value
-    without that form (an integer beyond int64, NaN or an infinity) refuses the group.
+    without that form (an integer beyond int64, NaN or an infinity, an infinite
+    timestamp, a day outside years 1 to 9999) refuses the group.
     With ``distinct`` the digest covers each encoded row once and the count is how many
     rows that is; otherwise it covers every row and the count is None. ``tables`` maps each
     table to the row count its commit manifest records; every table must hold exactly that

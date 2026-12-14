@@ -2746,7 +2746,7 @@ state v3는 테이블을 바꾸지 않는다. 두 저장소가 언제나 같은 
    열(종목·날짜에 대응하는 열)도 비교 열에 넣는다. 열 이름은 은퇴
    쪽의 이름을 쓰고, 각 셀은 정확한 형태로 부호화한다. 정수는 `int`, binary64(그리고 넓힌 binary32)는
    `float`, 날짜는 `date`, timestamp는 UTC microsecond `utc_us`, 소수 12자리 이하의 decimal은 scale 12의
-   `decimal`, 문자열은 `text`, 불리언은 `bool`이다. 정확한 형태가 없는 값(int64를 넘는 정수, NaN, 무한대)이나
+   `decimal`, 문자열은 `text`, 불리언은 `bool`이다. 정확한 형태가 없는 값(int64를 넘는 정수, NaN, 무한대, 무한 timestamp, 0001–9999년 밖의 날짜)이나
    다른 타입(binary, list 등)은 group을 거부한다. 양쪽 행 수가 다르거나 열 타입이 다르면 계산 없이 거부한다.
    DuckDB가 행을 부호화해 정렬하고 Python은 할당 안의 배치로 digest만 계산한다.
    `distinct` group은 양쪽 행 수가 달라도 된다. 테이블마다 행 수가 commit manifest와 같은지는 똑같이
@@ -3555,3 +3555,4 @@ checksum은 테스트에 기록된 값으로 고정된다.
 | DV-656 | `distinct` group도 중복을 지우기 전에 테이블마다 행 수가 commit manifest와 같은지 확인해, 한 테이블이 잃은 중복을 다른 테이블이 얻어 합계가 같아도 거부한다 | `tests/storage/test_source_retirement.py::test_a_distinct_group_still_counts_every_stored_row` | 구현 |
 | DV-657 | `equivalence`는 `multiset`과 `distinct`만 받고, 명시한 `multiset`은 생략과 같은 `equivalence_spec`이다 | `tests/storage/test_source_retirement.py::test_the_equivalence_mode_is_read_exactly` | 구현 |
 | DV-658 | multiset과 distinct group의 `equivalence_spec` text는 고정 입력과 기대 bytes로 고정돼 있다 | `tests/storage/test_source_retirement.py::test_equivalence_spec_text_is_frozen` | 구현 |
+| DV-659 | 무한 timestamp와 0001-01-01–9999-12-31 밖의 날짜는 NULL이나 길이가 다른 날짜로 부호화되지 않고 group을 `values_not_encodable`로 거부한다 | `tests/storage/test_source_retirement.py::test_values_without_an_exact_rowset_form_refuse_the_group` | 구현 |
