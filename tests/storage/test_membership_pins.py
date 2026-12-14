@@ -9,11 +9,11 @@ import re
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
-from dataclasses import asdict
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Never, cast, override
+from typing import TYPE_CHECKING, Any, Never, cast, override
 
 import pytest
 
@@ -1028,4 +1028,582 @@ def test_part_overlap_matches_legacy_on_random_manifests() -> None:
         assert product == legacy, manifest
         seen[legacy] += 1
     # Both verdicts occur often enough for the agreement to mean something.
+    assert min(seen.values()) >= MIN_EACH_VERDICT, seen
+
+
+PART_BYTES = 4096
+MANIFEST_MEMBERS = 24
+ALLOWANCE = 64 * 1024 * 1024
+STATEMENTS_PER_DOCUMENT = 10
+FORGED_IDENTITY_PART_MEMBERS = 3
+
+
+@dataclass(frozen=True)
+class Manifests:
+    identity: dict[str, object]
+    universe: dict[str, object]
+    identity_pin: IdentityPin
+    universe_pin: UniversePin
+
+
+def _source_row(workspace: Workspace, snapshot_id: str) -> dict[str, object]:
+    header = workspace.state.execute(
+        "SELECT snapshot_id,provider,requested_at_us,retrieved_at_us,publication_at_us,status "
+        "FROM source_snapshots WHERE snapshot_id=?",
+        (snapshot_id,),
+    ).fetchone()
+    files = workspace.state.execute(
+        "SELECT relative_path,byte_hash,size_bytes FROM source_files WHERE snapshot_id=?",
+        (snapshot_id,),
+    )
+    return {**dict(header), "files": [dict(row) for row in files]}
+
+
+def _instrument(index: int) -> dict[str, object]:
+    return {
+        "instrument_id": f"ASSET_{index:02d}",
+        "issuer_id": None,
+        "asset_type": "etf",
+        "venue": "X",
+    }
+
+
+def _identity_whole(workspace: Workspace) -> dict[str, object]:
+    assertions, members = [], []
+    for index in range(MANIFEST_MEMBERS):
+        shared = index < 2  # noqa: PLR2004 -- the first two members share a ticker
+        valid = (10 * index, 10 * index + 10) if shared else (0, None)
+        assertions.append(
+            {
+                "assertion_id": f"a{index:02d}",
+                "instrument_id": f"ASSET_{index:02d}",
+                "provider": "synthetic",
+                "namespace": "ticker",
+                "token": "SHARED" if shared else f"T{index:02d}",
+                "valid_from_us": valid[0],
+                "valid_to_us": valid[1],
+                "known_from_us": 0,
+                "supersedes_assertion_id": None,
+                "source_snapshot_id": "s",
+                "source_hash": "a" * 64,
+            }
+        )
+        members.append(
+            {
+                "ordinal": index,
+                "assertion_id": f"a{index:02d}",
+                "valid_from_us": valid[0],
+                "valid_to_us": valid[1],
+                "known_from_us": 0,
+                "known_to_us": None,
+            }
+        )
+    return {
+        "schema": "aas-identity-snapshot-v1",
+        "hash_format": "aas-canonical-json-sha256-v1",
+        "snapshot_id": "m",
+        "instruments": [_instrument(index) for index in range(MANIFEST_MEMBERS)],
+        "assertions": assertions,
+        "members": members,
+        "sources": [_source_row(workspace, "s")],
+    }
+
+
+def _universe_whole(workspace: Workspace) -> dict[str, object]:
+    return {
+        "schema": "aas-universe-version-v1",
+        "hash_format": "aas-canonical-json-sha256-v1",
+        "universe_id": "u",
+        "version": "m",
+        "instruments": [_instrument(index) for index in range(MANIFEST_MEMBERS)],
+        "members": [
+            {
+                "instrument_id": f"ASSET_{index:02d}",
+                "valid_from_us": 0,
+                "valid_to_us": 5,
+                "known_from_us": 0,
+                "known_to_us": None,
+                "source_snapshot_id": "st"[index % 2],
+            }
+            for index in range(MANIFEST_MEMBERS)
+        ],
+        "sources": [_source_row(workspace, "s"), _source_row(workspace, "t")],
+    }
+
+
+@pytest.fixture
+def manifests(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> Manifests:
+    monkeypatch.setattr(membership_pins, "_MAX_BYTES", PART_BYTES)
+    relative, digest, size = put_raw(workspace.paths.raw, b"t")
+    with atomic(workspace.state):
+        workspace.state.execute(
+            "INSERT INTO source_snapshots VALUES ('t','synthetic',1,2,NULL,'raw_verified')"
+        )
+        workspace.state.execute(
+            "INSERT INTO source_files VALUES ('t',?,?,?)", (relative, digest, size)
+        )
+    identity, universe = _identity_whole(workspace), _universe_whole(workspace)
+    identity_pin = membership_pins.register_identity_manifest(
+        workspace.state, identity, created_at_us=1
+    )
+    universe_pin = membership_pins.register_universe_manifest(workspace.state, universe)
+    for pin in (identity_pin, universe_pin):
+        assert len(membership_pins.membership_parts(workspace.state, pin)) >= 2  # noqa: PLR2004 -- several parts
+    return Manifests(identity, universe, identity_pin, universe_pin)
+
+
+def verify_headers(workspace: Workspace) -> None:
+    state = workspace.state
+    for row in state.execute("SELECT snapshot_id,content_hash FROM identity_snapshots").fetchall():
+        membership_pins.verify_membership_pin(
+            state, IdentityPin(*row), max_materialization_bytes=ALLOWANCE
+        )
+    for row in state.execute(
+        "SELECT universe_id,version,content_hash FROM universe_versions"
+    ).fetchall():
+        membership_pins.verify_membership_pin(
+            state, UniversePin(*row), max_materialization_bytes=ALLOWANCE
+        )
+
+
+def _parts(workspace: Workspace, pin: IdentityPin | UniversePin) -> list[str]:
+    return [
+        part.snapshot_id if isinstance(part, IdentityPin) else part.version
+        for part in membership_pins.membership_parts(workspace.state, pin)
+    ]
+
+
+def _mutable(workspace: Workspace, *tables: str) -> None:
+    workspace.state.execute("PRAGMA foreign_keys=OFF")
+    for table in tables:
+        for action in ("update", "delete"):
+            workspace.state.execute(f"DROP TRIGGER IF EXISTS immutable_{table}_{action}")
+
+
+def _forge(
+    workspace: Workspace, whole: dict[str, object], groups: list[list[int]]
+) -> IdentityPin | UniversePin:
+    identity = "snapshot_id" in whole
+    key = "snapshot_id" if identity else "version"
+    members = cast("list[dict[str, object]]", whole["members"])
+    assertions = {
+        row["assertion_id"]: row
+        for row in cast("list[dict[str, object]]", whole.get("assertions", []))
+    }
+    pins: list[IdentityPin | UniversePin] = []
+    for index, group in enumerate(groups):
+        chosen = [members[position] for position in group]
+        references = [assertions[row["assertion_id"]] for row in chosen] if identity else chosen
+        instruments = {row["instrument_id"] for row in references}
+        sources = {row["source_snapshot_id"] for row in references}
+        body: dict[str, object] = {
+            **whole,
+            key: membership_pins.part_name("f", index),
+            "members": chosen,
+            "instruments": [
+                row
+                for row in cast("list[dict[str, object]]", whole["instruments"])
+                if row["instrument_id"] in instruments
+            ],
+            "sources": [
+                row
+                for row in cast("list[dict[str, object]]", whole["sources"])
+                if row["snapshot_id"] in sources
+            ],
+        }
+        if identity:
+            body["members"] = [{**row, "ordinal": ordinal} for ordinal, row in enumerate(chosen)]
+            body["assertions"] = references
+        canonical = membership_pins._canonical(body, identity=identity)  # noqa: SLF001 -- hand-made store
+        raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        pin = (
+            IdentityPin(cast("str", body[key]), digest)
+            if identity
+            else UniversePin("u", cast("str", body[key]), digest)
+        )
+        membership_pins._registered(workspace.state, canonical, raw.encode(), pin, 1)  # noqa: SLF001 -- hand-made store
+        pins.append(pin)
+    unhashed = IdentityPin("f", "0" * 64) if identity else UniversePin("u", "f", "0" * 64)
+    digest = hashlib.sha256(membership_pins._manifest_bytes(unhashed, pins)).hexdigest()  # noqa: SLF001 -- hand-made store
+    with atomic(workspace.state):
+        if identity:
+            workspace.state.execute("INSERT INTO identity_snapshots VALUES ('f',?,1)", (digest,))
+            return IdentityPin("f", digest)
+        workspace.state.execute("INSERT INTO universe_versions VALUES ('u','f',?)", (digest,))
+        return UniversePin("u", "f", digest)
+
+
+def _header_hash(kind: str) -> Callable[[Workspace, Manifests], IdentityPin | UniversePin]:
+    def mutate(workspace: Workspace, built: Manifests) -> IdentityPin | UniversePin:
+        pin = built.identity_pin if kind == "identity" else built.universe_pin
+        part = _parts(workspace, pin)[1]
+        table = "identity_snapshots" if kind == "identity" else "universe_versions"
+        column = "snapshot_id" if kind == "identity" else "version"
+        _mutable(workspace, table)
+        workspace.state.execute(
+            f"UPDATE {table} SET content_hash=? WHERE {column}=?",  # noqa: S608 -- fixed test tables
+            ("0" * 64, part),
+        )
+        return pin
+
+    return mutate
+
+
+def _member_value(kind: str) -> Callable[[Workspace, Manifests], IdentityPin | UniversePin]:
+    def mutate(workspace: Workspace, built: Manifests) -> IdentityPin | UniversePin:
+        pin = built.identity_pin if kind == "identity" else built.universe_pin
+        part = _parts(workspace, pin)[1]
+        table = "identity_snapshot_members" if kind == "identity" else "universe_members"
+        column = "snapshot_id" if kind == "identity" else "version"
+        _mutable(workspace, table)
+        workspace.state.execute(
+            f"UPDATE {table} SET known_to_us=99 WHERE {column}=?",  # noqa: S608 -- fixed test tables
+            (part,),
+        )
+        return pin
+
+    return mutate
+
+
+def _missing(kind: str, table: str) -> Callable[[Workspace, Manifests], IdentityPin | UniversePin]:
+    def mutate(workspace: Workspace, built: Manifests) -> IdentityPin | UniversePin:
+        pin = built.identity_pin if kind == "identity" else built.universe_pin
+        part = _parts(workspace, pin)[1]
+        if kind == "identity":
+            instrument = workspace.state.execute(
+                "SELECT max(a.instrument_id) FROM identity_snapshot_members m "
+                "JOIN identity_assertions a USING (assertion_id) WHERE m.snapshot_id=?",
+                (part,),
+            ).fetchone()[0]
+        else:
+            instrument = workspace.state.execute(
+                "SELECT max(instrument_id) FROM universe_members WHERE version=?", (part,)
+            ).fetchone()[0]
+        _mutable(workspace, table)
+        if table == "instruments":
+            workspace.state.execute("DELETE FROM instruments WHERE instrument_id=?", (instrument,))
+        else:
+            workspace.state.execute("DELETE FROM source_snapshots")
+        return pin
+
+    return mutate
+
+
+def _overlap_in_part(workspace: Workspace, built: Manifests) -> IdentityPin | UniversePin:
+    _mutable(workspace, "identity_snapshot_members")
+    workspace.state.execute(
+        "UPDATE identity_snapshot_members SET valid_to_us=15 WHERE assertion_id='a00'"
+    )
+    return built.identity_pin
+
+
+def _gap(kind: str) -> Callable[[Workspace, Manifests], IdentityPin | UniversePin]:
+    def mutate(workspace: Workspace, built: Manifests) -> IdentityPin | UniversePin:
+        pin = built.identity_pin if kind == "identity" else built.universe_pin
+        missing = membership_pins.part_name("m", len(_parts(workspace, pin)) + 1)
+        if kind == "identity":
+            workspace.state.execute(
+                "INSERT INTO identity_snapshots VALUES (?,?,1)", (missing, "0" * 64)
+            )
+        else:
+            workspace.state.execute(
+                "INSERT INTO universe_versions VALUES ('u',?,?)", (missing, "0" * 64)
+            )
+        return pin
+
+    return mutate
+
+
+def _forged(kind: str, order: str) -> Callable[[Workspace, Manifests], IdentityPin | UniversePin]:
+    def mutate(workspace: Workspace, built: Manifests) -> IdentityPin | UniversePin:
+        whole = built.identity if kind == "identity" else built.universe
+        members = cast("list[dict[str, object]]", whole["members"])
+        if kind == "universe":
+            positions = [i for i, row in enumerate(members) if row["source_snapshot_id"] == "s"]
+        else:
+            positions = list(range(2 * FORGED_IDENTITY_PART_MEMBERS))
+        half = len(positions) // 2
+        groups = {
+            "inverted": [positions[half:], positions[:half]],
+            "interleaved": [positions[0::2], positions[1::2]],
+            "touching": [positions[: half + 1], positions[half:]],
+        }[order]
+        return _forge(workspace, whole, groups)
+
+    return mutate
+
+
+def _repeated(workspace: Workspace, built: Manifests) -> IdentityPin | UniversePin:
+    members = cast("list[dict[str, object]]", built.universe["members"])
+    again = {**members[0], "source_snapshot_id": "t"}
+    whole = {**built.universe, "members": [*members, again]}
+    return _forge(workspace, whole, [[0], [len(members)]])
+
+
+MULTI_PART_CORRUPTIONS = (
+    ("identity-part-header-hash", _header_hash("identity"), "content mismatch", "content mismatch"),
+    ("universe-part-header-hash", _header_hash("universe"), "content mismatch", "content mismatch"),
+    ("identity-member-value", _member_value("identity"), "content mismatch", "content mismatch"),
+    ("universe-member-value", _member_value("universe"), "content mismatch", "content mismatch"),
+    (
+        "identity-missing-instrument",
+        _missing("identity", "instruments"),
+        "unknown reference",
+        "unknown reference",
+    ),
+    (
+        "universe-missing-instrument",
+        _missing("universe", "instruments"),
+        "unknown reference",
+        "unknown reference",
+    ),
+    (
+        "identity-missing-source",
+        _missing("identity", "source_snapshots"),
+        "unknown reference",
+        "unknown reference",
+    ),
+    (
+        "universe-missing-source",
+        _missing("universe", "source_snapshots"),
+        "unknown reference",
+        "unknown reference",
+    ),
+    ("identity-overlap-in-part", _overlap_in_part, "interval overlap", "interval overlap"),
+    (
+        "identity-parts-inverted",
+        _forged("identity", "inverted"),
+        "canonical order",
+        "canonical order",
+    ),
+    (
+        "universe-parts-inverted",
+        _forged("universe", "inverted"),
+        "canonical order",
+        "canonical order",
+    ),
+    (
+        "identity-parts-interleaved",
+        _forged("identity", "interleaved"),
+        "canonical order",
+        "canonical order",
+    ),
+    (
+        "universe-parts-interleaved",
+        _forged("universe", "interleaved"),
+        "canonical order",
+        "canonical order",
+    ),
+    (
+        "identity-parts-touching",
+        _forged("identity", "touching"),
+        "canonical order",
+        "canonical order",
+    ),
+    (
+        "universe-parts-touching",
+        _forged("universe", "touching"),
+        "canonical order",
+        "canonical order",
+    ),
+    (
+        "universe-member-in-two-parts",
+        _repeated,
+        "repeat a universe member",
+        "repeat a universe member",
+    ),
+    ("identity-part-gap", _gap("identity"), "not contiguous", "not contiguous"),
+    ("universe-part-gap", _gap("universe"), "not contiguous", "not contiguous"),
+)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "read_error", "verify_error"),
+    [case[1:] for case in MULTI_PART_CORRUPTIONS],
+    ids=[case[0] for case in MULTI_PART_CORRUPTIONS],
+)
+def test_multi_part_corruption_is_refused(
+    workspace: Workspace,
+    manifests: Manifests,
+    mutate: Callable[[Workspace, Manifests], IdentityPin | UniversePin],
+    read_error: str,
+    verify_error: str,
+) -> None:
+    verify_headers(workspace)
+    pin = mutate(workspace, manifests)
+    before = state_image(workspace)
+    with pytest.raises(ValueError, match=read_error):
+        evidence(workspace, pin)
+    with pytest.raises(ValueError, match=verify_error):
+        verify_headers(workspace)
+    assert state_image(workspace) == before
+
+
+def _empty_v1_hash(kind: str, name: str) -> str:
+    body: dict[str, object] = {
+        "hash_format": "aas-canonical-json-sha256-v1",
+        "instruments": [],
+        "members": [],
+        "sources": [],
+    }
+    if kind == "identity":
+        body |= {"schema": "aas-identity-snapshot-v1", "snapshot_id": name, "assertions": []}
+    else:
+        body |= {"schema": "aas-universe-version-v1", "universe_id": "u", "version": name}
+    raw = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("kind", ["identity", "universe"])
+def test_names_outside_the_part_pattern_are_not_parts(
+    workspace: Workspace, manifests: Manifests, kind: str
+) -> None:
+    pin = manifests.identity_pin if kind == "identity" else manifests.universe_pin
+    parts = _parts(workspace, pin)
+    members = evidence(workspace, pin).members
+    for name in ("m#0001", "m#000001", "m#0000a", "m#00001x", "m#-0001", "m #00001", "n#00000"):
+        if kind == "identity":
+            workspace.state.execute(
+                "INSERT INTO identity_snapshots VALUES (?,?,1)", (name, _empty_v1_hash(kind, name))
+            )
+        else:
+            workspace.state.execute(
+                "INSERT INTO universe_versions VALUES ('u',?,?)", (name, _empty_v1_hash(kind, name))
+            )
+    assert _parts(workspace, pin) == parts
+    assert evidence(workspace, pin).members == members
+    verify_headers(workspace)
+
+
+@pytest.mark.parametrize("kind", ["identity", "universe"])
+def test_part_lookup_reads_headers_by_primary_key(
+    workspace: Workspace, manifests: Manifests, kind: str
+) -> None:
+    pin = manifests.identity_pin if kind == "identity" else manifests.universe_pin
+    statements: list[str] = []
+    workspace.state.set_trace_callback(statements.append)
+    try:
+        assert len(membership_pins.membership_parts(workspace.state, pin)) >= 2  # noqa: PLR2004 -- several parts
+    finally:
+        workspace.state.set_trace_callback(None)
+    table = "identity_snapshots" if kind == "identity" else "universe_versions"
+    plans = [
+        [row[3] for row in workspace.state.execute("EXPLAIN QUERY PLAN " + sql)]
+        for sql in statements
+        if table in sql
+    ]
+    assert len(plans) >= 2, statements  # noqa: PLR2004 -- the header and the part range
+    for plan in plans:
+        assert all(not step.startswith("SCAN") for step in plan), plan
+        assert any(
+            step.startswith(f"SEARCH {table} USING") and f"sqlite_autoindex_{table}_1" in step
+            for step in plan
+        ), plan
+    name = "snapshot_id" if kind == "identity" else "version"
+    assert any(f"{name}>? AND {name}<?" in step for plan in plans for step in plan), plans
+
+
+def test_document_statements_do_not_grow_with_its_rows(workspace: Workspace) -> None:
+    relative, digest, size = put_raw(workspace.paths.raw, b"t")
+    workspace.state.execute(
+        "INSERT INTO source_snapshots VALUES ('t','synthetic',1,2,NULL,'raw_verified')"
+    )
+    workspace.state.execute("INSERT INTO source_files VALUES ('t',?,?,?)", (relative, digest, size))
+    universe = _universe_whole(workspace)
+    small = {
+        **universe,
+        "version": "small",
+        "members": cast("list[object]", universe["members"])[:1],
+    }
+    small["instruments"] = cast("list[object]", universe["instruments"])[:1]
+    small["sources"] = cast("list[object]", universe["sources"])[:1]
+    large = {**universe, "version": "large"}
+    identity = _identity_whole(workspace)
+    one = {
+        **identity,
+        "snapshot_id": "one",
+        "members": cast("list[object]", identity["members"])[:1],
+        "assertions": cast("list[object]", identity["assertions"])[:1],
+        "instruments": cast("list[object]", identity["instruments"])[:1],
+    }
+    pins = []
+    for body in (small, large, one, {**identity, "snapshot_id": "all"}):
+        raw = json.dumps(body).encode()
+        pins.append(register(workspace, raw))
+    counts = []
+    for pin in pins:
+        statements: list[str] = []
+        workspace.state.set_trace_callback(statements.append)
+        try:
+            membership_pins.verify_membership_pin(
+                workspace.state, pin, max_materialization_bytes=ALLOWANCE
+            )
+        finally:
+            workspace.state.set_trace_callback(None)
+        counts.append(len(statements))
+    assert counts[0] == counts[1], counts
+    assert counts[2] == counts[3], counts
+    assert max(counts) <= STATEMENTS_PER_DOCUMENT, counts
+
+
+def _pairwise_overlap(members: list[dict[str, Any]], assertions: list[dict[str, Any]]) -> bool:
+    by_id = {row["assertion_id"]: row for row in assertions}
+    groups: dict[tuple[object, ...], list[dict[str, Any]]] = {}
+    for row in members:
+        assertion = by_id[row["assertion_id"]]
+        last = "instrument_id" if assertion["namespace"] == ISSUER else "token"
+        prior = groups.setdefault(
+            tuple(assertion[field] for field in ("provider", "namespace", last)), []
+        )
+        for other in prior:
+            if all(
+                (other[f"{axis}_to_us"] is None or row[f"{axis}_from_us"] < other[f"{axis}_to_us"])
+                and (
+                    row[f"{axis}_to_us"] is None or other[f"{axis}_from_us"] < row[f"{axis}_to_us"]
+                )
+                for axis in ("valid", "known")
+            ):
+                return True
+        prior.append(row)
+    return False
+
+
+def test_identity_interval_sweep_matches_pairwise_check() -> None:
+    generator = random.Random(20261214)  # noqa: S311 -- reproducible synthetic cases
+    seen = {False: 0, True: 0}
+
+    def bound(low: int) -> int | None:
+        return None if generator.random() < OPEN_END_SHARE else generator.randint(low + 1, low + 6)
+
+    for _ in range(2000):
+        members, assertions = [], []
+        for index in range(generator.randint(1, 8)):
+            vf, kf = generator.randint(0, 9), generator.randint(0, 9)
+            members.append(
+                {
+                    "assertion_id": f"a{index}",
+                    "valid_from_us": vf,
+                    "valid_to_us": bound(vf),
+                    "known_from_us": kf,
+                    "known_to_us": bound(kf),
+                }
+            )
+            assertions.append(
+                {
+                    "assertion_id": f"a{index}",
+                    "provider": generator.choice("pq"),
+                    "namespace": generator.choice(("ticker", ISSUER)),
+                    "token": generator.choice("AB"),
+                    "instrument_id": generator.choice(("I1", "I2")),
+                }
+            )
+        expected = _pairwise_overlap(members, assertions)
+        sweep = partial(membership_pins._identity_intervals, members, assertions)  # noqa: SLF001 -- oracle comparison
+        if expected:
+            with pytest.raises(ValueError, match="identity snapshot interval overlap"):
+                sweep()
+        else:
+            sweep()
+        seen[expected] += 1
     assert min(seen.values()) >= MIN_EACH_VERDICT, seen

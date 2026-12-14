@@ -183,21 +183,34 @@ def _identity_intervals(members: list[Record], assertions: list[Record]) -> None
         assertion = by_id[row["assertion_id"]]
         last = "instrument_id" if assertion["namespace"] == ISSUER_LINK_NAMESPACE else "token"
         key = tuple(assertion[field] for field in ("provider", "namespace", last))
-        prior = groups.setdefault(key, [])
-        for other in prior:
-            if all(
-                (
-                    other[axis + "_to_us"] is None
-                    or cast("int", row[axis + "_from_us"]) < cast("int", other[axis + "_to_us"])
-                )
-                and (
-                    row[axis + "_to_us"] is None
-                    or cast("int", other[axis + "_from_us"]) < cast("int", row[axis + "_to_us"])
-                )
-                for axis in ("valid", "known")
-            ):
+        groups.setdefault(key, []).append(row)
+    for group in groups.values():
+        group.sort(key=lambda row: cast("int", row["valid_from_us"]))
+        active: list[Record] = []
+        for row in group:
+            start = cast("int", row["valid_from_us"])
+            active = [
+                other
+                for other in active
+                if other["valid_to_us"] is None or start < cast("int", other["valid_to_us"])
+            ]
+            if any(_overlap(row, other) for other in active):
                 raise ValueError("identity snapshot interval overlap")
-        prior.append(row)
+            active.append(row)
+
+
+def _overlap(row: Record, other: Record) -> bool:
+    return all(
+        (
+            other[axis + "_to_us"] is None
+            or cast("int", row[axis + "_from_us"]) < cast("int", other[axis + "_to_us"])
+        )
+        and (
+            row[axis + "_to_us"] is None
+            or cast("int", other[axis + "_from_us"]) < cast("int", row[axis + "_to_us"])
+        )
+        for axis in ("valid", "known")
+    )
 
 
 def _sources(value: object) -> list[Record]:
@@ -321,34 +334,45 @@ def _payload(raw: bytes, expected: str, *, identity: bool) -> tuple[Record, byte
 
 @dataclass(frozen=True, slots=True)
 class _Queries:
-    prefix: str
+    ctes: tuple[tuple[str, str], ...]
     parameters: tuple[str, ...]
     tables: Mapping[str, Mapping[str, str]]
+
+    def prefix(self, *, materialized: bool = False) -> str:
+        hint = "MATERIALIZED " if materialized else ""
+        return "WITH " + ", ".join(f"{name} AS {hint}({sql})" for name, sql in self.ctes) + " "
 
 
 def _queries(pin: IdentityPin | UniversePin) -> _Queries:
     if isinstance(pin, IdentityPin):
-        prefix = (
-            "WITH m AS (SELECT * FROM identity_snapshot_members WHERE snapshot_id=?), "
-            "a AS (SELECT * FROM identity_assertions "
-            "WHERE assertion_id IN (SELECT assertion_id FROM m)), "
+        assertions = (
+            "SELECT * FROM identity_assertions WHERE assertion_id IN (SELECT assertion_id FROM m)"
         )
+        ctes = [
+            ("m", "SELECT * FROM identity_snapshot_members WHERE snapshot_id=?"),
+            ("a", assertions),
+        ]
         ref = "a"
         tables = {"m": _ID_MEMBER, "a": _ASSERTION, "i": _INSTRUMENT, "s": _SOURCE, "f": _FILE}
         parameters = (pin.snapshot_id,)
     else:
-        prefix = "WITH m AS (SELECT * FROM universe_members WHERE universe_id=? AND version=?), "
+        ctes = [("m", "SELECT * FROM universe_members WHERE universe_id=? AND version=?")]
         ref = "m"
         tables = {"m": _U_MEMBER, "i": _INSTRUMENT, "s": _SOURCE, "f": _FILE}
         parameters = (pin.universe_id, pin.version)
-    prefix += (
-        "i AS (SELECT * FROM instruments WHERE instrument_id IN "  # noqa: S608 -- fixed CTE aliases only
-        f"(SELECT instrument_id FROM {ref})), "
-        "s AS (SELECT * FROM source_snapshots WHERE snapshot_id IN "
-        f"(SELECT source_snapshot_id FROM {ref})), "
-        "f AS (SELECT * FROM source_files WHERE snapshot_id IN (SELECT snapshot_id FROM s)) "
+    instruments = (
+        f"SELECT * FROM instruments WHERE instrument_id IN (SELECT instrument_id FROM {ref})"  # noqa: S608 -- fixed CTE aliases only
     )
-    return _Queries(prefix, parameters, tables)
+    sources = (
+        "SELECT * FROM source_snapshots "  # noqa: S608 -- fixed CTE aliases only
+        f"WHERE snapshot_id IN (SELECT source_snapshot_id FROM {ref})"
+    )
+    ctes += [
+        ("i", instruments),
+        ("s", sources),
+        ("f", "SELECT * FROM source_files WHERE snapshot_id IN (SELECT snapshot_id FROM s)"),
+    ]
+    return _Queries(tuple(ctes), parameters, tables)
 
 
 def _header(connection: sqlite3.Connection, pin: IdentityPin | UniversePin) -> bool:
@@ -370,23 +394,31 @@ def _header(connection: sqlite3.Connection, pin: IdentityPin | UniversePin) -> b
     return True
 
 
-def _sql_charge(connection: sqlite3.Connection, queries: _Queries) -> int:
-    charge = 65536 + 128 * sum(len(value.encode("utf-8")) for value in queries.parameters)
+def _part_charge(connection: sqlite3.Connection, queries: _Queries) -> int:
+    totals = []
     for table, fields in queries.tables.items():
         lengths = "+".join(
             f"coalesce(length(CAST({key} AS BLOB)),0)"
             for key, kind in fields.items()
             if kind.startswith(("text", "sha"))
         )
-        count, size = connection.execute(
-            queries.prefix + f"SELECT count(*),coalesce(sum({lengths}),0) FROM {table}",  # noqa: S608 -- fixed internal schema/CTEs
-            queries.parameters,
-        ).fetchone()
+        totals.append(
+            f"(SELECT count(*) FROM {table}),(SELECT coalesce(sum({lengths}),0) FROM {table})"  # noqa: S608 -- fixed internal schema/CTEs
+        )
+    missing = " OR ".join(f"EXISTS({sql})" for sql in _reference_checks(queries))
+    row = connection.execute(
+        queries.prefix(materialized=True) + f"SELECT {missing}," + ",".join(totals),
+        queries.parameters,
+    ).fetchone()
+    if row[0]:
+        raise ValueError("membership has unknown reference")
+    charge = 65536 + 128 * sum(len(value.encode("utf-8")) for value in queries.parameters)
+    for count, size in zip(row[1::2], row[2::2], strict=True):
         charge += 16384 * count + 128 * size
     return charge
 
 
-def _missing_references(connection: sqlite3.Connection, queries: _Queries) -> None:
+def _reference_checks(queries: _Queries) -> list[str]:
     ref = "a" if "a" in queries.tables else "m"
     checks = [
         (
@@ -416,16 +448,12 @@ def _missing_references(connection: sqlite3.Connection, queries: _Queries) -> No
                 ),
             ]
         )
-    for sql in checks:
-        if connection.execute(
-            queries.prefix + "SELECT EXISTS(" + sql + ")", queries.parameters
-        ).fetchone()[0]:
-            raise ValueError("membership has unknown reference")
+    return checks
 
 
 def _reconstruct(
     connection: sqlite3.Connection, pin: IdentityPin | UniversePin, queries: _Queries
-) -> VerifiedMembership:
+) -> tuple[Record, bytes]:
     rows: dict[str, list[Record]] = {}
     for table, fields in queries.tables.items():
         if table == "f":
@@ -434,20 +462,20 @@ def _reconstruct(
         rows[table] = [
             dict(row)
             for row in connection.execute(
-                queries.prefix + f"SELECT {columns} FROM {table}",  # noqa: S608 -- fixed internal schema/CTEs
+                queries.prefix() + f"SELECT {columns} FROM {table}",  # noqa: S608 -- fixed internal schema/CTEs
                 queries.parameters,
             )
         ]
+    files: dict[object, list[Record]] = {source["snapshot_id"]: [] for source in rows["s"]}
+    for snapshot_id, relative_path, byte_hash, size_bytes in connection.execute(
+        queries.prefix() + "SELECT snapshot_id,relative_path,byte_hash,size_bytes FROM f",  # noqa: S608 -- fixed CTE alias
+        queries.parameters,
+    ):
+        files[snapshot_id].append(
+            {"relative_path": relative_path, "byte_hash": byte_hash, "size_bytes": size_bytes}
+        )
     for source in rows["s"]:
-        # Do not duplicate a potentially wide parent ID in every file tuple.
-        # The complete inventory was already included in aggregate admission.
-        source["files"] = [
-            dict(row)
-            for row in connection.execute(
-                "SELECT relative_path,byte_hash,size_bytes FROM source_files WHERE snapshot_id=?",
-                (source["snapshot_id"],),
-            )
-        ]
+        source["files"] = files[source["snapshot_id"]]
     identity = isinstance(pin, IdentityPin)
     body: Record = {
         "schema": "aas-identity-snapshot-v1" if identity else "aas-universe-version-v1",
@@ -462,8 +490,13 @@ def _reconstruct(
         body.update(universe_id=pin.universe_id, version=pin.version)
     body = _canonical(body, identity=identity)
     raw = canonical_json_bytes(body)
-    if len(raw) > _MAX_BYTES or content_sha256(body) != pin.content_hash:
+    if len(raw) > _MAX_BYTES or hashlib.sha256(raw).hexdigest() != pin.content_hash:
         raise ValueError("membership content mismatch")
+    return body, raw
+
+
+def _verified(pin: IdentityPin | UniversePin, body: Record, raw: bytes) -> VerifiedMembership:
+    identity = isinstance(pin, IdentityPin)
     mapping = (
         {row["assertion_id"]: row["instrument_id"] for row in _records(body, "assertions")}
         if identity
@@ -536,18 +569,19 @@ def _part_pins(
     if _root_has_members(connection, pin) or pin.content_hash == _empty_document_hash(pin):
         return ()
     root = pin.snapshot_id if isinstance(pin, IdentityPin) else pin.version
-    width = len(root) + 1 + _PART_DIGITS
+    first, last = part_name(root, 0), part_name(root, 10**_PART_DIGITS - 1)
+    width = len(first)
     if isinstance(pin, IdentityPin):
         rows = connection.execute(
             "SELECT snapshot_id,content_hash FROM identity_snapshots "
-            "WHERE length(snapshot_id)=? AND substr(snapshot_id,1,?)=?",
-            (width, len(root) + 1, root + "#"),
+            "WHERE snapshot_id BETWEEN ? AND ? AND length(snapshot_id)=?",
+            (first, last, width),
         ).fetchall()
     else:
         rows = connection.execute(
             "SELECT version,content_hash FROM universe_versions WHERE universe_id=? "
-            "AND length(version)=? AND substr(version,1,?)=?",
-            (pin.universe_id, width, len(root) + 1, root + "#"),
+            "AND version BETWEEN ? AND ? AND length(version)=?",
+            (pin.universe_id, first, last, width),
         ).fetchall()
     found = sorted((str(name), str(digest)) for name, digest in rows if is_part_name(str(name)))
     if not found:
@@ -598,6 +632,15 @@ def _manifest_bytes(
     return raw
 
 
+_UNIVERSE_BOUNDS_SQL = " UNION ALL ".join(
+    "SELECT * FROM (SELECT source_snapshot_id,instrument_id,valid_from_us,known_from_us "  # noqa: S608 -- fixed sort direction
+    "FROM universe_members WHERE universe_id=?1 AND version=?2 "
+    f"ORDER BY source_snapshot_id {direction}, instrument_id {direction}, "
+    f"valid_from_us {direction}, known_from_us {direction} LIMIT 1)"
+    for direction in ("ASC", "DESC")
+)
+
+
 def _part_bounds(
     connection: sqlite3.Connection, part: IdentityPin | UniversePin
 ) -> tuple[tuple[object, ...], tuple[object, ...]] | None:
@@ -608,19 +651,11 @@ def _part_bounds(
             (part.snapshot_id,),
         ).fetchone()
         return None if low is None else ((low,), (high,))
-    bounds = []
-    for direction in ("ASC", "DESC"):
-        row = connection.execute(
-            "SELECT source_snapshot_id,instrument_id,valid_from_us,known_from_us "  # noqa: S608 -- fixed sort direction
-            f"FROM universe_members WHERE universe_id=? AND version=? "
-            f"ORDER BY source_snapshot_id {direction}, instrument_id {direction}, "
-            f"valid_from_us {direction}, known_from_us {direction} LIMIT 1",
-            (part.universe_id, part.version),
-        ).fetchone()
-        if row is None:
-            return None
-        bounds.append(tuple(row))
-    return bounds[0], bounds[1]
+    rows = [
+        tuple(row)
+        for row in connection.execute(_UNIVERSE_BOUNDS_SQL, (part.universe_id, part.version))
+    ]
+    return (min(rows), max(rows)) if rows else None
 
 
 # Whether two parts of one universe manifest hold the same member key. Parameters: the
@@ -698,7 +733,6 @@ class _Admitted:
 
 
 def _admitted(connection: sqlite3.Connection, pin: IdentityPin | UniversePin) -> _Admitted:
-    """Check one pin's header, references and charge before anything is materialized."""
     if not _header(connection, pin):
         raise ValueError("membership pin mismatch: absent header")
     parts = _part_pins(connection, pin)
@@ -709,11 +743,8 @@ def _admitted(connection: sqlite3.Connection, pin: IdentityPin | UniversePin) ->
     charged = []
     total = 0
     for part in parts or (pin,):
-        if not _header(connection, part):
-            raise ValueError("membership pin mismatch: absent part header")
         queries = _queries(part)
-        _missing_references(connection, queries)
-        charge = _sql_charge(connection, queries)
+        charge = _part_charge(connection, queries)
         _admit(charge)
         total += charge
         charged.append((part, queries))
@@ -721,7 +752,10 @@ def _admitted(connection: sqlite3.Connection, pin: IdentityPin | UniversePin) ->
 
 
 def _evidence(connection: sqlite3.Connection, admitted: _Admitted) -> VerifiedMembership:
-    documents = [_reconstruct(connection, part, queries) for part, queries in admitted.parts]
+    documents = [
+        _verified(part, *_reconstruct(connection, part, queries))
+        for part, queries in admitted.parts
+    ]
     if admitted.manifest is None:
         return documents[0]
     members = tuple(member for document in documents for member in document.members)
@@ -751,8 +785,7 @@ def read_membership_pins(
     A pin naming a chunked manifest is admitted as the sum of its parts and returns the
     manifest's canonical bytes with every part's members in canonical order.
     """
-    if type(max_materialization_bytes) is not int or max_materialization_bytes <= 0:
-        raise ComputeResourceError("membership requires a positive materialization budget")
+    _budget(max_materialization_bytes)
     if (identity_pin is not None and not isinstance(identity_pin, IdentityPin)) or (
         universe_pin is not None and not isinstance(universe_pin, UniversePin)
     ):
@@ -764,6 +797,11 @@ def read_membership_pins(
         next((item for item in evidence if isinstance(item.pin, IdentityPin)), None),
         next((item for item in evidence if isinstance(item.pin, UniversePin)), None),
     )
+
+
+def _budget(max_materialization_bytes: int) -> None:
+    if type(max_materialization_bytes) is not int or max_materialization_bytes <= 0:
+        raise ComputeResourceError("membership requires a positive materialization budget")
 
 
 def membership_parts(
@@ -783,20 +821,21 @@ def verify_membership_pin(
 ) -> None:
     """Verify one stored header without materializing a manifest's parts together.
 
-    A v1 document is reconstructed in full. A manifest is checked from its parts' headers
-    and member bounds alone, because every part is itself a stored header that this same
-    verification reconstructs on its own allowance.
+    A v1 document is admitted and reconstructed in full as ``read_membership_pins`` does,
+    without building the members it would return. A manifest is checked from its parts'
+    headers and member bounds alone, because every part is itself a stored header that
+    this same verification reconstructs on its own allowance.
     """
     parts = membership_parts(connection, pin)
-    if not parts:
-        read_membership_pins(
-            connection,
-            pin if isinstance(pin, IdentityPin) else None,
-            pin if isinstance(pin, UniversePin) else None,
-            max_materialization_bytes=max_materialization_bytes,
-        )
+    if parts:
+        _manifest_rules(connection, parts)
         return
-    _manifest_rules(connection, parts)
+    _budget(max_materialization_bytes)
+    queries = _queries(pin)
+    charge = _part_charge(connection, queries)
+    _admit(charge)
+    _admit(charge, max_materialization_bytes)
+    _ = _reconstruct(connection, pin, queries)
 
 
 def _matches(connection: sqlite3.Connection, table: str, row: Record) -> bool:
