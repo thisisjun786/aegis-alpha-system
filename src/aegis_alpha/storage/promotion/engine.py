@@ -2397,43 +2397,46 @@ def verify_promotion(
     rehashes every delta.
     """
     budget = budget or _DEFAULT_BUDGET
-    chain = generation_chain(workspace.market, generation_id)
-    for marker in chain:
-        operation = get_operation(workspace.state, str(marker["operation_id"]))
-        if (
-            operation is None
-            or operation["kind"] != OPERATION_KIND
-            or operation["phase"] != "COMPLETED"
-            or operation["request_hash"] != marker["request_hash"]
-            or operation["target_id"] != marker["generation_id"]
-            or operation["expected_parent"] != marker["parent_id"]
-        ):
-            raise ValueError("promoted generation has no matching completed intent")
-        spec, manifest = _evidence(workspace, operation)
-        _manifest_matches(marker, manifest)
-        catalog = workspace.state.execute(
-            "SELECT 1 FROM dataset_versions WHERE status='committed' AND dataset_id=? AND "
-            "version=? AND generation_id=? AND chain_hash=? AND manifest_hash=? AND row_count=? "
-            "AND parent_generation_id IS ? AND sequence=? AND record_schema=? AND "
-            "transform_hash=? AND normalizer_version=?",
-            (
-                marker["dataset_id"],
-                marker["version"],
-                marker["generation_id"],
-                marker["chain_hash"],
-                marker["request_hash"],
-                marker["row_count"],
-                marker["parent_id"],
-                marker["sequence"],
-                marker["record_schema"],
-                spec.sha256,
-                spec.mapper_name,
-            ),
-        ).fetchone()
-        if catalog is None:
-            raise ValueError("catalog and promoted generation disagree")
-        _check_flags(workspace, spec.domain, str(marker["generation_id"]), manifest, budget)
-    head = verify_generation_bulk(workspace.market, generation_id, budget=budget, deep=deep)
+    # DuckDB holds the budget's share from the first statement on, the flag scans
+    # included, not only once the rows are rehashed.
+    with budgeted(workspace.market, budget, "verifying a promoted generation"):
+        chain = generation_chain(workspace.market, generation_id)
+        for marker in chain:
+            operation = get_operation(workspace.state, str(marker["operation_id"]))
+            if (
+                operation is None
+                or operation["kind"] != OPERATION_KIND
+                or operation["phase"] != "COMPLETED"
+                or operation["request_hash"] != marker["request_hash"]
+                or operation["target_id"] != marker["generation_id"]
+                or operation["expected_parent"] != marker["parent_id"]
+            ):
+                raise ValueError("promoted generation has no matching completed intent")
+            spec, manifest = _evidence(workspace, operation)
+            _manifest_matches(marker, manifest)
+            catalog = workspace.state.execute(
+                "SELECT 1 FROM dataset_versions WHERE status='committed' AND dataset_id=? AND "
+                "version=? AND generation_id=? AND chain_hash=? AND manifest_hash=? AND "
+                "row_count=? AND parent_generation_id IS ? AND sequence=? AND record_schema=? "
+                "AND transform_hash=? AND normalizer_version=?",
+                (
+                    marker["dataset_id"],
+                    marker["version"],
+                    marker["generation_id"],
+                    marker["chain_hash"],
+                    marker["request_hash"],
+                    marker["row_count"],
+                    marker["parent_id"],
+                    marker["sequence"],
+                    marker["record_schema"],
+                    spec.sha256,
+                    spec.mapper_name,
+                ),
+            ).fetchone()
+            if catalog is None:
+                raise ValueError("catalog and promoted generation disagree")
+            _check_flags(workspace, spec.domain, str(marker["generation_id"]), manifest, budget)
+        head = verify_generation_bulk(workspace.market, generation_id, budget=budget, deep=deep)
     return {
         "verified": True,
         "dataset_id": head["dataset_id"],
