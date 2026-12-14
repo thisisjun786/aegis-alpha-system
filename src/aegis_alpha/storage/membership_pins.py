@@ -468,7 +468,9 @@ def _reconstruct(
         ]
     files: dict[object, list[Record]] = {source["snapshot_id"]: [] for source in rows["s"]}
     for snapshot_id, relative_path, byte_hash, size_bytes in connection.execute(
-        queries.prefix() + "SELECT snapshot_id,relative_path,byte_hash,size_bytes FROM f",  # noqa: S608 -- fixed CTE alias
+        queries.prefix()  # noqa: S608 -- fixed CTE alias
+        + "SELECT snapshot_id,relative_path,byte_hash,size_bytes FROM f "
+        + "ORDER BY snapshot_id,relative_path",
         queries.parameters,
     ):
         files[snapshot_id].append(
@@ -633,11 +635,11 @@ def _manifest_bytes(
 
 
 _UNIVERSE_BOUNDS_SQL = " UNION ALL ".join(
-    "SELECT * FROM (SELECT source_snapshot_id,instrument_id,valid_from_us,known_from_us "  # noqa: S608 -- fixed sort direction
+    f"SELECT * FROM (SELECT {side},source_snapshot_id,instrument_id,valid_from_us,known_from_us "  # noqa: S608 -- fixed sort direction
     "FROM universe_members WHERE universe_id=?1 AND version=?2 "
     f"ORDER BY source_snapshot_id {direction}, instrument_id {direction}, "
     f"valid_from_us {direction}, known_from_us {direction} LIMIT 1)"
-    for direction in ("ASC", "DESC")
+    for side, direction in ((0, "ASC"), (1, "DESC"))
 )
 
 
@@ -651,11 +653,11 @@ def _part_bounds(
             (part.snapshot_id,),
         ).fetchone()
         return None if low is None else ((low,), (high,))
-    rows = [
-        tuple(row)
+    bounds = {
+        row[0]: tuple(row[1:])
         for row in connection.execute(_UNIVERSE_BOUNDS_SQL, (part.universe_id, part.version))
-    ]
-    return (min(rows), max(rows)) if rows else None
+    }
+    return (bounds[0], bounds[1]) if bounds else None
 
 
 # Whether two parts of one universe manifest hold the same member key. Parameters: the

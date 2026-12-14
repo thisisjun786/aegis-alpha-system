@@ -1493,6 +1493,70 @@ def test_part_suffix_after_a_nul_is_still_refused(
         evidence(workspace, pin)
 
 
+@pytest.mark.parametrize("allowance", [0, -1, 1, 65536, "large"])
+def test_v1_verification_keeps_the_caller_allowance(
+    workspace: Workspace, allowance: object
+) -> None:
+    pin = register(workspace, I1)
+    with pytest.raises(ComputeResourceError):
+        membership_pins.verify_membership_pin(
+            workspace.state,
+            pin,
+            max_materialization_bytes=allowance,  # ty: ignore[invalid-argument-type]
+        )
+
+
+def test_inventory_rows_are_checked_in_key_order(workspace: Workspace) -> None:
+    """With several bad inventory rows, the first by relative path is the one reported."""
+    sources = ["s1", "s2", "s3", "s4"]
+    for source in sources:
+        workspace.state.execute(
+            "INSERT INTO source_snapshots VALUES (?,'synthetic',1,2,NULL,'raw_verified')",
+            (source,),
+        )
+    body = {
+        "schema": "aas-universe-version-v1",
+        "hash_format": "aas-canonical-json-sha256-v1",
+        "universe_id": "inventory",
+        "version": "1",
+        "instruments": [_instrument(index) for index in range(len(sources))],
+        "members": [
+            {
+                "instrument_id": f"ASSET_{index:02d}",
+                "valid_from_us": 0,
+                "valid_to_us": None,
+                "known_from_us": 0,
+                "known_to_us": None,
+                "source_snapshot_id": source,
+            }
+            for index, source in enumerate(sources)
+        ],
+        "sources": [
+            {
+                "snapshot_id": source,
+                "provider": "synthetic",
+                "requested_at_us": 1,
+                "retrieved_at_us": 2,
+                "publication_at_us": None,
+                "status": "raw_verified",
+                "files": [],
+            }
+            for source in sources
+        ],
+    }
+    pin = register(workspace, json.dumps(body).encode())
+    for source in sources:
+        workspace.state.execute("INSERT INTO source_files VALUES (?,'z',?,0)", (source, "X" * 64))
+        workspace.state.execute("INSERT INTO source_files VALUES (?,' ',?,0)", (source, "a" * 64))
+    workspace.state.execute("ANALYZE")
+    with pytest.raises(ValueError, match="exact nonempty printable text"):
+        evidence(workspace, pin)
+    with pytest.raises(ValueError, match="exact nonempty printable text"):
+        membership_pins.verify_membership_pin(
+            workspace.state, pin, max_materialization_bytes=ALLOWANCE
+        )
+
+
 @pytest.mark.parametrize("kind", ["identity", "universe"])
 def test_part_lookup_reads_headers_by_primary_key(
     workspace: Workspace, manifests: Manifests, kind: str
