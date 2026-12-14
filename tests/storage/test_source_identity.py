@@ -469,6 +469,37 @@ def test_content_source_requires_its_id_document_in_raw(
         assert link_source(workspace, unlinked.source_id) == "unbacked"
 
 
+def test_a_scoped_verify_rehashes_its_own_id_documents_and_checks_every_link(
+    home: Path,
+) -> None:
+    with open_workspace(home, writable=True, strategy_write=True) as workspace:
+        old = SourceContent("synthetic", "daily-bars", 1, (_retain(workspace, b"old"),))
+        new = SourceContent("synthetic", "daily-bars", 1, (_retain(workspace, b"new"),))
+        source_library.import_content_arrow(workspace, old, "bars", _bars(("A", 1.0)))
+        source_library.import_content_arrow(workspace, new, "bars", _bars(("B", 2.0)))
+        scope = frozenset({new.source_id})
+        document = workspace.paths.raw / old.sha256[:2] / old.sha256
+        document.write_bytes(b"corrupt")
+        # The scope proved the old source; only a check of that source rehashes it.
+        report = source_library.verify_sources(workspace, only=scope)
+        assert report == {"sources": 2, "tables": 2, "rows": 2, "linked": 2}
+        for only in (None, frozenset({old.source_id})):
+            with pytest.raises(ValueError, match="ID document"):
+                source_library.verify_sources(workspace, only=only)
+        document.write_bytes(old.document())
+        assert source_library.verify_sources(workspace, only=scope) == report
+        # Every link row is still compared with its commit, in the scope or not.
+        extra = SourceFile(hashlib.sha256(b"extra").hexdigest(), 5)
+        workspace.state.execute(
+            "INSERT INTO source_files(snapshot_id,relative_path,byte_hash,size_bytes) "
+            "VALUES (?,?,?,?)",
+            ("sl:" + old.source_id, extra.relative_path, extra.sha256, extra.size_bytes),
+        )
+        workspace.state.commit()
+        with pytest.raises(ValueError, match="conflicts with its commit"):
+            source_library.verify_sources(workspace, only=scope)
+
+
 def test_recover_source_records_the_link(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     payload = b"pinned"
     digest = hashlib.sha256(payload).hexdigest()

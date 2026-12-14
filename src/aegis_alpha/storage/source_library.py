@@ -11,6 +11,7 @@ import os
 import shutil
 import sqlite3
 from contextlib import ExitStack, closing
+from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,11 +22,13 @@ from aegis_alpha.data.descriptor_tree import DescriptorTree
 from aegis_alpha.storage import source_library_schema as schema
 from aegis_alpha.storage.paths import private_source_file as private_file
 from aegis_alpha.storage.paths import same_private_file
-from aegis_alpha.storage.source_identity import link_source, verify_links
+from aegis_alpha.storage.source_identity import link_source, verify_link
 from aegis_alpha.storage.source_library_digest import BATCH_ROWS, arrow_digest, sqlite_digest
 from aegis_alpha.storage.state import complete_operation, get_operation, prepare_operation
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     import duckdb
     import pyarrow as pa
 
@@ -44,6 +47,11 @@ _SHA_LENGTH = 64
 # those observations.
 _DIGEST_BYTE_FACTOR = 32
 _DIGEST_CELL_BYTES = 64
+# Verification reads markers in runs of at most this many, held together while each is
+# verified and charged at most an eighth of what is left, like any collection a later
+# step keeps live; a marker charged more than that is read alone.
+_CHUNK_ROWS = 512
+_CHUNK_SHARE = 8
 # The storage operation that retires source tables (see ``source_retirement``).
 RETIREMENT_KIND = "source-retire"
 
@@ -794,31 +802,65 @@ def read_table(
     return dict(inspect_source(workspace, source_id, table_name, limit=limit))
 
 
+@dataclass(frozen=True, slots=True)
+class _Verified:
+    """What one verified marker adds to the report."""
+
+    source_id: str
+    # The retired row count when the source is retired.
+    retired_rows: int | None
+    # The table and row counts when it is a completed live source.
+    counted: tuple[int, int] | None
+    linked: bool
+
+
+def _marker_chunks(
+    conn: sqlite3.Connection | duckdb.DuckDBPyConnection,
+    markers: list[tuple[int, int]],
+    cap: int,
+) -> Iterator[tuple[list[tuple[Any, ...]], int]]:
+    """Read the admitted markers in rowid order, a run of them per statement.
+
+    A run holds at most ``_CHUNK_ROWS`` markers whose charges together stay within
+    ``cap``; a marker charged more than ``cap`` is read alone. Yields each run's rows
+    with their charge. Every run is one range of rowids, and a range that no longer
+    holds exactly the admitted markers is refused.
+    """
+    start = 0
+    while start < len(markers):
+        end, charge = start + 1, markers[start][1]
+        while end < len(markers) and end - start < _CHUNK_ROWS and charge + markers[end][1] <= cap:
+            charge += markers[end][1]
+            end += 1
+        run = markers[start:end]
+        rows = conn.execute(
+            "SELECT rowid,source_id,operation_id,request_hash,source_sha256,manifest_json "
+            "FROM source_library_commits WHERE rowid BETWEEN ? AND ? ORDER BY rowid",
+            [run[0][0], run[-1][0]],
+        ).fetchall()
+        if [int(row[0]) for row in rows] != [rowid for rowid, _ in run]:
+            raise ValueError("source library markers changed during verification")
+        yield [tuple(row[1:]) for row in rows], charge
+        start = end
+
+
 def _verify_marker(  # noqa: PLR0913 -- one marker's store, allowance and lookups
     workspace: Workspace,
     conn: sqlite3.Connection | duckdb.DuckDBPyConnection,
-    rowid: int,
+    row: tuple[Any, ...],
     allowance: int,
     *,
     retired: dict[str, dict[str, object]],
     present: set[str] | None,
     only: frozenset[str] | None,
-) -> tuple[str, int | None, tuple[int, int] | None]:
-    """Verify one admitted marker with its intent and the tables it names.
+) -> _Verified:
+    """Verify one admitted marker with its intent, the tables it names and its link.
 
-    Returns the source ID, the retired row count when the source is retired, and the
-    table and row counts when it is a completed live source. The marker, its manifest
-    and its intent are released on return, so one marker is live at a time. A source
-    outside ``only`` keeps every check but the stored-table one.
+    The marker is decoded once here and its intent read once, and the link is checked
+    from both. The manifest and the intent are released on return, so one is live at a
+    time. A source outside ``only`` keeps every check but the stored-table one and the
+    rehash of its ID document.
     """
-    row = cast(
-        "tuple[Any, ...]",
-        conn.execute(
-            "SELECT source_id,operation_id,request_hash,source_sha256,manifest_json "
-            "FROM source_library_commits WHERE rowid=?",
-            [rowid],
-        ).fetchone(),
-    )
     left = allowance - _operation_charge(workspace, row[1])
     if left <= 0:
         raise ComputeResourceError("source operation metadata exceeds materialization budget")
@@ -832,6 +874,8 @@ def _verify_marker(  # noqa: PLR0913 -- one marker's store, allowance and lookup
         raise ValueError("source marker/intent mismatch")
     source_id = str(row[0])
     manifest = json.loads(row[4])
+    scoped = only is None or source_id in only
+    counted: tuple[int, int] | None = None
     if (record := retired.get(source_id)) is not None:
         _verify_retired(
             workspace,
@@ -841,16 +885,23 @@ def _verify_marker(  # noqa: PLR0913 -- one marker's store, allowance and lookup
             record=record,
             operation=operation,
         )
-        return source_id, cast("int", record["rows"]), None
-    if only is None or source_id in only:
-        _verify_stored(workspace, manifest, left, present)
-    if operation["phase"] != "COMPLETED":
-        return source_id, None, None
-    return (
+        retired_rows: int | None = cast("int", record["rows"])
+    else:
+        if scoped:
+            _verify_stored(workspace, manifest, left, present)
+        if operation["phase"] != "COMPLETED":
+            return _Verified(source_id, None, None, linked=False)
+        retired_rows = None
+        counted = (len(manifest["tables"]), sum(t["rows"] for t in manifest["tables"]))
+    linked = verify_link(
+        workspace,
         source_id,
-        None,
-        (len(manifest["tables"]), sum(t["rows"] for t in manifest["tables"])),
+        str(row[3]),
+        manifest.get("metadata"),
+        operation,
+        rehash_document=scoped,
     )
+    return _Verified(source_id, retired_rows, counted, linked)
 
 
 def verify_sources(  # noqa: C901 -- live and retired commits under one admission
@@ -865,8 +916,10 @@ def verify_sources(  # noqa: C901 -- live and retired commits under one admissio
     Every marker is matched to its intent, link and retirement record. A live table is
     compared with its recorded columns and row count; ``deep`` also rehashes its rows
     against the recorded digest. The report is the same in both modes. With ``only``, the
-    stored tables of the sources it names are checked and the others keep every other
-    check, so the counts in the report stay those of the whole library.
+    stored tables and the content ID document of the sources it names are checked and the
+    others keep every other check, so the counts in the report stay those of the whole
+    library. Markers are read a run at a time, each run charged while its markers are
+    verified.
     """
     if not schema.ensure(workspace):
         return None
@@ -879,33 +932,32 @@ def verify_sources(  # noqa: C901 -- live and retired commits under one admissio
     # marker and its tables are admitted against what both leave.
     held, markers = _admit_markers(connections, remaining)
     remaining -= held
-    total = tables = sources = 0
-    committed: list[str] = []
+    total = tables = sources = linked = 0
     # Every marker's source ID, already charged above.
     marked: set[str] = set()
     retired = retired_sources(workspace)
     retired_seen: dict[str, int] = {}
     for kind, conn in connections.items():
         present = None if deep else _table_names(conn)
-        for rowid, charge in markers[kind]:
-            source_id, retired_rows, counted = _verify_marker(
-                workspace,
-                conn,
-                rowid,
-                remaining - charge,
-                retired=retired,
-                present=present,
-                only=only,
-            )
-            marked.add(source_id)
-            if retired_rows is not None:
-                committed.append(source_id)
-                retired_seen[source_id] = retired_rows
-            elif counted is not None:
-                committed.append(source_id)
-                sources += 1
-                tables += counted[0]
-                total += counted[1]
+        for rows, charge in _marker_chunks(conn, markers[kind], remaining // _CHUNK_SHARE):
+            for row in rows:
+                verified = _verify_marker(
+                    workspace,
+                    conn,
+                    row,
+                    remaining - charge,
+                    retired=retired,
+                    present=present,
+                    only=only,
+                )
+                marked.add(verified.source_id)
+                linked += verified.linked
+                if verified.retired_rows is not None:
+                    retired_seen[verified.source_id] = verified.retired_rows
+                elif verified.counted is not None:
+                    sources += 1
+                    tables += verified.counted[0]
+                    total += verified.counted[1]
     for row in workspace.state.execute(
         "SELECT target_id FROM storage_operations WHERE kind='source_import' AND phase='COMPLETED'"
     ):
@@ -918,7 +970,7 @@ def verify_sources(  # noqa: C901 -- live and retired commits under one admissio
     if retired_seen:
         report["retired"] = {"sources": len(retired_seen), "rows": sum(retired_seen.values())}
     # The count appears once a link exists, so a report without links keeps its shape.
-    if linked := verify_links(workspace, committed):
+    if linked:
         report["linked"] = linked
     return report
 
