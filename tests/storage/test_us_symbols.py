@@ -854,6 +854,55 @@ def test_an_unpartitioned_waiting_source_is_planned_again_only_for_a_claim_over_
     assert later["replanned_waiting"] == none
 
 
+def _untimed(report: dict[str, object]) -> list[dict[str, object]]:
+    """The pass's ``source_timings`` without their seconds, once each is checked."""
+    timings = cast("list[dict[str, object]]", report["source_timings"])
+    seconds = [cast("float", item["seconds"]) for item in timings]
+    assert all(isinstance(value, float) and value >= 0 for value in seconds), seconds
+    phases = cast("dict[str, float]", report["phase_seconds"])
+    assert set(phases) == {"routes", "standing_unresolved", "unmapped"}
+    assert all(isinstance(value, float) and value >= 0 for value in phases.values()), phases
+    # Every source runs inside the routes phase; each value is rounded to a millisecond.
+    assert sum(seconds) <= phases["routes"] + 0.001 * (len(seconds) + 1)
+    return [{key: value for key, value in item.items() if key != "seconds"} for item in timings]
+
+
+def test_the_reports_time_each_planned_source_and_each_identity_step(ws: Workspace) -> None:
+    first = _bars(ws, TUE, "AAA.US")
+    cutover = _register_base(ws, first["source_id"])
+    template = spec([first], cutover, dataset="prices.us.eodhd", decimals=FLOATS,
+                    rules={"available_at_us": DAY_RULE, "revision_known_at_us": DAY_RULE},
+                    mapper={"name": "eodhd.bars@1", "args": {"timezone": NEW_YORK}})  # fmt: skip
+    assert promote(ws, *template, apply=True)["published"] is True
+    waiting = _bars(ws, WED, "AAA.US", "NEW.US")
+    timed = {"dataset_id": "prices.us.eodhd", "table": "bars", "steps": 1}
+    held = promote_datasets(ws, apply=True, now_us=10, routes=[ROUTE], identity=cutover)
+    # The operator's source is planned once and unchanged; Wednesday's two rows wait.
+    assert _untimed(held) == [
+        {**timed, "source_id": first["source_id"], "reason": "new", "status": "unchanged",
+         "rows_read": 1, "rows_written": 0},
+        {**timed, "source_id": waiting["source_id"], "reason": "new", "status": "unresolved",
+         "rows_read": 2, "rows_written": 0},
+    ]  # fmt: skip
+
+    _import_list(ws, WED, [_row("AAA", ISIN_A), _row("NEW", None)])
+    advanced = maintain_identity.advance(ws, apply=True, now_us=_now())
+    steps = cast("dict[str, float]", advanced["step_seconds"])
+    # No KR source is new, so the KR build and registration are skipped and absent.
+    assert set(steps) == {"kr_sources", "us_sources", "us_build", "us_register", "snapshot"}
+    assert all(isinstance(value, float) and value >= 0 for value in steps.values()), steps
+    snapshot = cast("dict[str, str]", advanced["snapshot"])
+    covered = promote_datasets(ws, apply=True, now_us=20, routes=[ROUTE], identity=snapshot)
+    # Planned again for the claim over its date: AAA's row is written, NEW still waits.
+    assert _untimed(covered) == [
+        {**timed, "source_id": waiting["source_id"], "reason": "scoped_key_changed",
+         "status": "unresolved", "rows_read": 2, "rows_written": 1},
+    ]  # fmt: skip
+    quiet = maintain_identity.advance(ws, apply=True, now_us=_now())
+    assert set(cast("dict[str, float]", quiet["step_seconds"])) == {
+        "kr_sources", "us_sources", "snapshot"}  # fmt: skip
+
+
 def _scoped_v1(members: KeyMembers, first: date, stop: date) -> str:
     """``aas-maintain-key-scope-v1``: every long row of the key and the short rows that can
     hold at an instant of the dates in some zone."""

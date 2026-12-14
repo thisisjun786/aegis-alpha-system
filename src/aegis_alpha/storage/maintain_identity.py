@@ -28,11 +28,17 @@ veto evidence for the days a new claim would cover before the new lists
 (``us_symbols.build_increment``, ``veto_sources`` in the report), so lists that arrive
 one run at a time give the claims one build of all of them gives. Its report
 is ``us_symbols``; the KR report keys are unchanged.
+
+``step_seconds`` holds the wall seconds of each step the run took, which run in this
+order: ``kr_sources`` (the snapshot, links and KR sources), ``kr_build`` and
+``kr_register``, ``us_sources``, ``us_build`` and ``us_register``, then ``snapshot``. A
+step the run skipped is absent; times never change what a run registers or pins.
 """
 
 from __future__ import annotations
 
 import hashlib
+import time
 from typing import TYPE_CHECKING, Final
 
 from aegis_alpha.data.serialization import canonical_json_bytes
@@ -41,6 +47,8 @@ from aegis_alpha.storage.provider_collection import committed_tables
 from aegis_alpha.storage.source_identity import LINK_PREFIX
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from aegis_alpha.storage.workspace import Workspace
 
 SNAPSHOT_PREFIX: Final = "maintain-"
@@ -139,16 +147,31 @@ def _pin(workspace: Workspace, snapshot: str) -> dict[str, str] | None:
     return None if row is None else {"snapshot_id": snapshot, "content_hash": str(row[0])}
 
 
+def _laps(steps: dict[str, float]) -> Callable[[str], None]:
+    """A recorder of each named step's wall seconds since the previous one into ``steps``."""
+    since = time.perf_counter()
+
+    def lap(step: str) -> None:
+        nonlocal since
+        now = time.perf_counter()
+        steps[step] = round(now - since, 3)
+        since = now
+
+    return lap
+
+
 def _advance_us(
-    workspace: Workspace, *, apply: bool, since: int | None
+    workspace: Workspace, *, apply: bool, since: int | None, lap: Callable[[str], None]
 ) -> tuple[dict[str, object], bool]:
     """Register the per-day US symbol claims of lists linked after ``since``."""
     lists = us_symbols.list_sources(workspace)
     fresh = {item: at for item, at in lists.items() if since is None or at > since}
+    lap("us_sources")
     if not fresh:
         return {"new_sources": 0, "registry": "no_new_sources"}, False
     earlier = {item: at for item, at in lists.items() if item not in fresh}
     built, read = us_symbols.build_from_workspace(workspace, fresh, earlier)
+    lap("us_build")
     report: dict[str, object] = {"new_sources": len(fresh), "inputs": len(fresh),
                                  "veto_sources": read, **built.report()}  # fmt: skip
     if not built.assertions and not built.identifiers:
@@ -157,6 +180,7 @@ def _advance_us(
     raw = canonical_json_bytes(built.document())
     document = identity.decode_registry(raw, expected_file_sha256=hashlib.sha256(raw).hexdigest())
     result = identity.register_identities(workspace.state, document, apply=apply)
+    lap("us_register")
     report["registry"] = {"document_sha256": hashlib.sha256(raw).hexdigest(),
                           "registration": result}  # fmt: skip
     added = result.get("new")
@@ -166,9 +190,12 @@ def _advance_us(
 def advance(workspace: Workspace, *, apply: bool, now_us: int) -> dict[str, object]:
     """Register new KR and US identity claims, then pin the maintenance snapshot."""
     report: dict[str, object] = {"mode": "apply" if apply else "plan"}
+    steps: dict[str, float] = {}
+    lap = _laps(steps)
     newest = _newest_snapshot(workspace)
     linked = _linked(workspace)
     sources, skipped = _sources(workspace)
+    lap("kr_sources")
     report["skipped_sources"] = skipped
     since = None if newest is None else newest[1]
     fresh = {
@@ -193,7 +220,9 @@ def advance(workspace: Workspace, *, apply: bool, now_us: int) -> dict[str, obje
         )
         raw = built.raw()
         document = identity.decode_registry(raw, expected_file_sha256=built.sha256())
+        lap("kr_build")
         result = identity.register_identities(workspace.state, document, apply=apply)
+        lap("kr_register")
         report["registry"] = {
             "inputs": {slot: len(items) for slot, items in inputs.items()},
             "document_sha256": built.sha256(),
@@ -203,7 +232,7 @@ def advance(workspace: Workspace, *, apply: bool, now_us: int) -> dict[str, obje
         }  # fmt: skip
         added = result.get("new")
         registered = apply and isinstance(added, dict) and any(added.values())
-    us, us_registered = _advance_us(workspace, apply=apply, since=since)
+    us, us_registered = _advance_us(workspace, apply=apply, since=since, lap=lap)
     report["us_symbols"] = us
     registered = registered or us_registered
     current = snapshot_id(workspace)
@@ -214,4 +243,6 @@ def advance(workspace: Workspace, *, apply: bool, now_us: int) -> dict[str, obje
         report["snapshot_registered"] = True
     report["snapshot"] = pin
     report["planned_snapshot_id"] = current
+    lap("snapshot")
+    report["step_seconds"] = steps
     return report

@@ -738,6 +738,64 @@ def test_new_kr_listings_advance_identity_and_every_kr_chain(tmp_path: Path) -> 
         assert {name: _head(ws, name) for name in heads} == state
 
 
+def test_the_report_times_each_promoted_source_and_each_identity_step(tmp_path: Path) -> None:
+    world = KrWorld(tmp_path)
+    first = world.run()
+    snapshot = cast("dict[str, dict[str, object]]", first["stages"])["identity"]["snapshot"]
+    with open_workspace(world.home, writable=True, strategy_write=True) as ws:
+        _kr_cutover(ws, cast("dict[str, str]", snapshot))
+    world.clock.advance(days=1)
+    world.codes["000777"] = "000077707"
+    world.listings.append(("합성신규", "000777", "2026-09-16"))
+    world._kind()  # noqa: SLF001 -- the fake's next answers
+    world.qveris.rows = {**world.qveris.rows, **_kr_rows([WED], ["000101", "000777"]),
+                         **_symbol_lists(world.codes)}  # fmt: skip
+    report = world.run()
+    assert report["exit_code"] == 0, report["failed_stages"]
+    stored = json.loads((world.home / "runtime" / "maintain-report.json").read_text())
+    assert stored["stages"] == json.loads(json.dumps(report["stages"]))
+    stages = cast("dict[str, dict[str, object]]", stored["stages"])
+
+    # New KR lists rebuild the KR registry; no US list is linked, so no US build runs.
+    steps = cast("dict[str, float]", stages["identity"]["step_seconds"])
+    assert set(steps) == {"kr_sources", "kr_build", "kr_register", "us_sources", "snapshot"}
+    assert all(value >= 0 for value in steps.values())
+
+    promote = stages["promote"]
+    timings = cast("list[dict[str, object]]", promote["source_timings"])
+    runs = cast("list[dict[str, object]]", promote["datasets"])
+    # One timing per planned source, in the order the pass ran them.
+    assert [(item["dataset_id"], item["source_id"], item["status"]) for item in timings] == [
+        (run["dataset_id"], source["source_id"], source["status"])
+        for run in runs
+        for source in cast("list[dict[str, object]]", run["sources"])
+    ]
+    assert {item["reason"] for item in timings} == {"new"}
+    assert all(cast("float", item["seconds"]) >= 0 for item in timings)
+    published = {
+        str(source["source_id"]): [
+            str(step["generation_id"])
+            for step in cast("list[dict[str, object]]", source["steps"])
+            if step.get("published")
+        ]
+        for run in runs
+        for source in cast("list[dict[str, object]]", run["sources"])
+    }
+    with open_workspace(world.home) as ws:
+        written = {
+            source: sum(
+                int(ws.state.execute("SELECT row_count FROM dataset_versions "
+                                     "WHERE generation_id=?", (generation,)).fetchone()[0])
+                for generation in generations
+            )
+            for source, generations in published.items()
+        }  # fmt: skip
+    # The rows a source wrote are the rows of the generations it published.
+    assert {str(item["source_id"]): item["rows_written"] for item in timings} == written
+    assert any(written.values())
+    assert all(cast("int", item["rows_read"]) > 0 for item in timings)
+
+
 def test_warned_kr_bulk_days_continue_a_history_only_chain_and_the_store_verifies(
     tmp_path: Path,
 ) -> None:
