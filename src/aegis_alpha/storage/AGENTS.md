@@ -142,7 +142,14 @@ contract. This is a new embedded implementation, not a port of retired SQLite.
   `db recover` finishes the intent, and `quarantine` refuses one that already dropped a table.
   Every retired-table column outside the comparison is named in the group's `uncompared` list
   (the plan reports such a group as `partial_columns`, the record's `equivalence_spec` keeps the
-  list); the digest is an unkeyed multiset and proves the compared columns only.
+  list); the digest is an unkeyed multiset and proves the compared columns only. A group's
+  optional `"equivalence": "distinct"` compares distinct rows instead: each table still matches
+  its manifest row count, duplicates are skipped while two sorted passes count and then hash the
+  same `aas-rowset-v1` encodings (never a DuckDB `DISTINCT`, whose hash table needs memory that
+  grows with the rows), and unequal distinct counts refuse as `distinct_row_counts_differ`.
+  Only a distinct group's `equivalence_spec` names `equivalence`, so a multiset group keeps the
+  bytes it recorded before; a group retired under another spec is
+  `retired_under_another_equivalence`.
   Markers, links and `raw/` stay; `source_library` hides a retired source from listings and
   readers, verifies it from its record, and treats a same-request re-import as reused
   (`committed_source_ids` is the importers' "already committed" set; `legacy_import --verify`

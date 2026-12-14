@@ -428,7 +428,9 @@ flag 분포, 시간 규칙별 null·상한 적용 수, op 분포, stale 행, 계
 `--plan`은 설치본을 읽기 전용으로 열고, `--backup` 없이도 group별 상태와 이유, 증명 범위(`compared`와
 `uncompared_columns`), 양쪽 행 수와 digest, 원천별 참조 위치, 후보·은퇴 가능 행의 합계를 보고한다. group의
 `uncompared`는 은퇴할 테이블의 비교 밖 열을 정확히 나열해야 하고, 그 열은 은퇴 뒤 백업이나 원본 bytes에서만
-다시 얻는다. 백업을 넘기면 그 백업의 모든 파일을 다시 해시하고, 은퇴할 원천마다 백업 안의 테이블 행을
+다시 얻는다. group의 `"equivalence": "distinct"`는 정확한 중복 행만 더 가진 원천을 distinct 행 집합으로 비교하도록
+허용하고(보고의 `equivalence`, `distinct_rows`, `equivalent_distinct_rows`), 그 중복 행은 은퇴 뒤 백업이나 원본
+bytes에서만 다시 얻는다. 정렬한 행을 두 번 읽으므로 같은 크기의 multiset group보다 오래 걸린다. 백업을 넘기면 그 백업의 모든 파일을 다시 해시하고, 은퇴할 원천마다 백업 안의 테이블 행을
 commit이 기록한 digest로 다시 해시하므로 백업 크기와 은퇴 원천 행 수만큼 시간이 걸린다. 백업 안의 행이
 기록과 다르면 그 원천은 `backup_content_mismatch`로 거부된다. 보고의 `backup_deep`은 백업이 `--deep`으로
 만들어졌는지 알려 준다(그 기록이 없는 백업이면 `null`). `--apply`는 v2 설치본에서 실행 중인 run이나 다른 PREPARED 작업이 없을 때

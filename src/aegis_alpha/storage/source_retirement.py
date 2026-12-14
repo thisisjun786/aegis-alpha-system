@@ -8,8 +8,9 @@ group is retired whole or not at all, and only when
 
 1. no committed generation, binding, identity or universe row refers to any of its
    sources (a source's own ``sl:`` link is lineage, not a reference),
-2. the ``aas-rowset-v1`` digest of the compared columns' row multiset is the same on
-   both sides (``equivalence_digest``), and every retired table's columns are exactly the
+2. the ``aas-rowset-v1`` digest of the compared columns' row multiset (or, for a group
+   that declares ``"equivalence": "distinct"``, of its distinct rows) is the same on both
+   sides (``equivalence_digest``), and every retired table's columns are exactly the
    compared ones plus the declared ``uncompared`` ones, and
 3. the verified backup ``--backup`` names holds every one of its commits, each of whose
    tables rehashes there to the digest the commit records, and lives on another device
@@ -21,7 +22,9 @@ transaction, writes one immutable ``source_retirements`` row per source and comp
 intent. Commit markers, ``sl:`` links and ``raw/`` bytes stay. Repeating the command or
 ``aas db recover`` finishes an interrupted intent from its retained records.
 
-The digest proves the compared columns only, as an unkeyed multiset. An ``uncompared``
+The digest proves the compared columns only, as an unkeyed multiset or, under
+``distinct``, an unkeyed set: a retired side may then hold exact duplicate rows the
+equivalent side lacks, and those copies come back only from the backup. An ``uncompared``
 column is dropped on the owner's grant in the hashed document, the plan reports such a
 group as ``partial_columns`` and every record's ``equivalence_spec`` names those columns;
 their values come back only from the backup or the source's original bytes.
@@ -39,7 +42,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 from aegis_alpha.compute_resources import ComputeBudget, ComputeResourceError
 from aegis_alpha.data.descriptor_tree import DescriptorTree
@@ -48,7 +51,7 @@ from aegis_alpha.storage import source_library_schema as schema
 from aegis_alpha.storage.bulk_generation import encoded_cell_sql, stream_rowset
 from aegis_alpha.storage.market import limit_duckdb, rollback
 from aegis_alpha.storage.raw import put_raw
-from aegis_alpha.storage.rowset import ROWSET_FORMAT
+from aegis_alpha.storage.rowset import ROWSET_FORMAT, RowsetStream
 from aegis_alpha.storage.source_identity import LINK_PREFIX
 from aegis_alpha.storage.source_library import (
     RETIREMENT_KIND,
@@ -61,6 +64,8 @@ from aegis_alpha.storage.source_library import (
 from aegis_alpha.storage.state import atomic, complete_operation, get_operation, prepare_operation
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     import duckdb
 
     from aegis_alpha.storage.workspace import Workspace
@@ -75,6 +80,9 @@ _MAX_DOCUMENT: Final = 64 * 1024 * 1024
 _SEARCH_CHUNK: Final = 8 * 1024 * 1024
 _SIDE_KEYS: Final = frozenset({"sources", "table", "columns"})
 _GROUP_KEYS: Final = frozenset({"reason", "retire", "equivalent", "uncompared"})
+_OPTIONAL_GROUP_KEYS: Final = frozenset({"equivalence"})
+type Equivalence = Literal["multiset", "distinct"]
+_EQUIVALENCES: Final[tuple[Equivalence, ...]] = ("multiset", "distinct")
 _DEFAULT_BUDGET: Final = ComputeBudget(Fraction(1), 512 * 1024 * 1024)
 _BATCH_ROWS: Final = 65_536
 _ROW_OBJECT_BYTES: Final = 256
@@ -130,18 +138,24 @@ class Group:
     retire: Side
     equivalent: Side
     uncompared: tuple[str, ...] = ()
+    equivalence: Equivalence = "multiset"
 
     def equivalence_spec(self) -> str:
-        """The canonical ``equivalence_spec`` text every retired source of the group records."""
-        return _canonical(
-            {
-                "format": EQUIVALENCE_FORMAT,
-                "rowset_format": ROWSET_FORMAT,
-                "retire": self.retire.document(),
-                "equivalent": self.equivalent.document(),
-                "uncompared": list(self.uncompared),
-            }
-        ).decode()
+        """The canonical ``equivalence_spec`` text every retired source of the group records.
+
+        A multiset group omits ``equivalence``, so its text is the one recorded before
+        distinct groups existed.
+        """
+        document: dict[str, object] = {
+            "format": EQUIVALENCE_FORMAT,
+            "rowset_format": ROWSET_FORMAT,
+            "retire": self.retire.document(),
+            "equivalent": self.equivalent.document(),
+            "uncompared": list(self.uncompared),
+        }
+        if self.equivalence != "multiset":
+            document["equivalence"] = self.equivalence
+        return _canonical(document).decode()
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,6 +185,9 @@ class _GroupResult:
     equivalent_rows: int = 0
     retire_digest: str | None = None
     equivalent_digest: str | None = None
+    # Rows each digest covers after deduplication; None for a multiset group.
+    retire_distinct_rows: int | None = None
+    equivalent_distinct_rows: int | None = None
     already_retired: bool = False
 
 
@@ -205,9 +222,12 @@ def read_spec_file(path: Path, sha256: str) -> bytes:
     return raw
 
 
-def _keys(value: object, keys: frozenset[str], name: str) -> dict[str, object]:
-    if not isinstance(value, dict) or set(value) != keys:
-        raise RetirementError(f"{name} must have exactly the fields {sorted(keys)}")
+def _keys(
+    value: object, keys: frozenset[str], name: str, optional: frozenset[str] = frozenset()
+) -> dict[str, object]:
+    if not isinstance(value, dict) or not keys <= set(value) <= keys | optional:
+        extra = f" and optionally {sorted(optional)}" if optional else ""
+        raise RetirementError(f"{name} must have exactly the fields {sorted(keys)}{extra}")
     return cast("dict[str, object]", value)
 
 
@@ -236,7 +256,25 @@ def _side(value: object, name: str) -> Side:
     )
 
 
-def parse_spec(raw: bytes, sha256: str) -> RetirementSpec:  # noqa: C901 -- one document boundary
+def _group(value: object, name: str) -> Group:
+    item = _keys(value, _GROUP_KEYS, name, _OPTIONAL_GROUP_KEYS)
+    reason = item["reason"]
+    if not isinstance(reason, str) or not reason.strip():
+        raise RetirementError(f"{name}.reason must be nonempty text")
+    retire = _side(item["retire"], f"{name}.retire")
+    equivalent = _side(item["equivalent"], f"{name}.equivalent")
+    if len(retire.columns) != len(equivalent.columns):
+        raise RetirementError(f"{name} compares unequal column counts")
+    uncompared = _names(item["uncompared"], f"{name}.uncompared", empty=True)
+    if set(uncompared) & set(retire.columns):
+        raise RetirementError(f"{name} declares a compared column uncompared")
+    equivalence = item.get("equivalence", "multiset")
+    if equivalence not in _EQUIVALENCES:
+        raise RetirementError(f"{name}.equivalence must be one of {list(_EQUIVALENCES)}")
+    return Group(reason, retire, equivalent, uncompared, cast("Equivalence", equivalence))
+
+
+def parse_spec(raw: bytes, sha256: str) -> RetirementSpec:
     """Parse ``aas-source-retirement-v1``; refuse anything ambiguous before reading data."""
     if len(raw) > MAX_SPEC_BYTES:
         raise RetirementError("retirement document exceeds 8 MiB")
@@ -254,20 +292,7 @@ def parse_spec(raw: bytes, sha256: str) -> RetirementSpec:  # noqa: C901 -- one 
     entries = body["groups"]
     if not isinstance(entries, list) or not entries:
         raise RetirementError("groups must be a nonempty list")
-    groups: list[Group] = []
-    for number, entry in enumerate(entries):
-        item = _keys(entry, _GROUP_KEYS, f"groups[{number}]")
-        reason = item["reason"]
-        if not isinstance(reason, str) or not reason.strip():
-            raise RetirementError(f"groups[{number}].reason must be nonempty text")
-        retire = _side(item["retire"], f"groups[{number}].retire")
-        equivalent = _side(item["equivalent"], f"groups[{number}].equivalent")
-        if len(retire.columns) != len(equivalent.columns):
-            raise RetirementError(f"groups[{number}] compares unequal column counts")
-        uncompared = _names(item["uncompared"], f"groups[{number}].uncompared", empty=True)
-        if set(uncompared) & set(retire.columns):
-            raise RetirementError(f"groups[{number}] declares a compared column uncompared")
-        groups.append(Group(reason, retire, equivalent, uncompared))
+    groups = [_group(entry, f"groups[{number}]") for number, entry in enumerate(entries)]
     retiring = [(source, group.retire.table) for group in groups for source in group.retire.sources]
     if len(set(retiring)) != len(retiring):
         raise RetirementError("a source table is retired by more than one group")
@@ -495,12 +520,15 @@ def _side_digest(  # noqa: PLR0913 -- one side's exact hashing inputs
     targets: list[str],
     count: int,
     budget: ComputeBudget,
-) -> tuple[tuple[str, ...], str]:
-    """The rowset types and aas-rowset-v1 digest of one side's compared columns.
+    distinct: bool,
+) -> tuple[tuple[str, ...], str, int | None]:
+    """The rowset types, aas-rowset-v1 digest and distinct row count of one side.
 
     Every cell takes its exact typed form: integers as ``int``, binary64 (and widened
     binary32) as ``float``, timestamps as UTC microseconds, decimals at scale 12. A value
     without that form (an integer beyond int64, NaN or an infinity) refuses the group.
+    With ``distinct`` the digest covers each encoded row once and the count is how many
+    rows that is; otherwise it covers every row and the count is None.
     """
     import duckdb  # noqa: PLC0415 -- the market driver is already loaded by admission
 
@@ -543,6 +571,8 @@ def _side_digest(  # noqa: PLR0913 -- one side's exact hashing inputs
             f"SELECT {' || '.join(cells)} AS encoded FROM ({relation})"
         )
         try:
+            if distinct:
+                return types, *_distinct_digest(market, rowset, batch)
             digest = stream_rowset(
                 market,
                 rowset,
@@ -560,7 +590,34 @@ def _side_digest(  # noqa: PLR0913 -- one side's exact hashing inputs
         duckdb.InvalidInputException,
     ) as error:
         raise _Refused("values_not_encodable") from error
-    return types, digest
+    return types, digest, None
+
+
+def _distinct_digest(
+    market: duckdb.DuckDBPyConnection, rowset: tuple[tuple[str, str], ...], batch: int
+) -> tuple[str, int]:
+    """The aas-rowset-v1 digest of the encoded table's distinct rows, and how many there are.
+
+    Equal encodings are equal rows, so in sorted order a duplicate follows its first copy.
+    The header needs the count before the first row: one sorted pass counts, a second
+    hashes. Each pass is the spillable DuckDB sort the multiset digest uses; a DuckDB
+    ``DISTINCT`` hash table instead needs memory that grows with the rows.
+    """
+
+    def once() -> Iterator[bytes]:
+        result = market.execute(f"SELECT encoded FROM {_ENCODED} ORDER BY encoded")
+        previous = None
+        while rows := result.fetchmany(batch):
+            for (encoded,) in rows:
+                if encoded != previous:
+                    yield encoded
+                    previous = encoded
+
+    count = sum(1 for _ in once())
+    stream = RowsetStream(rowset, count)
+    for encoded in once():
+        stream.update(encoded)
+    return stream.hexdigest(), count
 
 
 # --- backup -------------------------------------------------------------------------------
@@ -689,13 +746,17 @@ class RetirementPlan:
                     if group.already_retired
                     else ("retire" if not group.reasons else "refused"),
                     "reasons": group.reasons,
-                    # What the digest proves: every column, or only the compared ones.
+                    # What the digest proves: every column, or only the compared ones;
+                    # every row, or each distinct row once.
                     "compared": "partial_columns" if group.group.uncompared else "all_columns",
+                    "equivalence": group.group.equivalence,
                     "uncompared_columns": list(group.group.uncompared),
                     "sources": len(group.group.retire.sources),
                     "rows": group.retire_rows,
                     "equivalent_sources": len(group.group.equivalent.sources),
                     "equivalent_rows": group.equivalent_rows,
+                    "distinct_rows": group.retire_distinct_rows,
+                    "equivalent_distinct_rows": group.equivalent_distinct_rows,
                     "retire_digest": group.retire_digest,
                     "equivalent_digest": group.equivalent_digest,
                 }
@@ -828,31 +889,38 @@ def plan_retirement(  # noqa: C901, PLR0912, PLR0915 -- one ordered proof per gr
             continue
         result.retire_rows = sum(cast("int", table["rows"]) for table in sides[0])
         result.equivalent_rows = sum(cast("int", table["rows"]) for table in sides[1])
-        if result.retire_rows != result.equivalent_rows:
+        distinct = group.equivalence == "distinct"
+        if not distinct and result.retire_rows != result.equivalent_rows:
             result.reasons.append("row_counts_differ")
             continue
         try:
-            retire_types, result.retire_digest = _side_digest(
+            retire_types, result.retire_digest, result.retire_distinct_rows = _side_digest(
                 workspace,
                 group.retire,
                 fields=group.retire.columns,
                 targets=[str(table["target"]) for table in sides[0]],
                 count=result.retire_rows,
                 budget=budget,
+                distinct=distinct,
             )
-            equivalent_types, result.equivalent_digest = _side_digest(
-                workspace,
-                group.equivalent,
-                fields=group.retire.columns,
-                targets=[str(table["target"]) for table in sides[1]],
-                count=result.equivalent_rows,
-                budget=budget,
+            equivalent_types, result.equivalent_digest, result.equivalent_distinct_rows = (
+                _side_digest(
+                    workspace,
+                    group.equivalent,
+                    fields=group.retire.columns,
+                    targets=[str(table["target"]) for table in sides[1]],
+                    count=result.equivalent_rows,
+                    budget=budget,
+                    distinct=distinct,
+                )
             )
         except _Refused as refused:
             result.reasons.append(refused.reason)
             continue
         if retire_types != equivalent_types:
             result.reasons.append("column_types_differ")
+        elif result.retire_distinct_rows != result.equivalent_distinct_rows:
+            result.reasons.append("distinct_row_counts_differ")
         elif result.retire_digest != result.equivalent_digest:
             result.reasons.append("not_equivalent")
     return RetirementPlan(spec, backup, groups, sources)
