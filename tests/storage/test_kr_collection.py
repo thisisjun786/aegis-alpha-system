@@ -381,6 +381,14 @@ def test_a_kind_answer_that_is_not_ok_is_counted_by_its_status(
     assert _ledger(ws) == ({"succeeded": 2}, {"charged": 2, "reserved": 2})
 
 
+def test_each_kind_list_is_counted_in_its_own_class(ws: Workspace) -> None:
+    kind = _kind_provider()
+    kind.kind["kosdaqMkt"] = (403, b"Forbidden")
+    kind.kind["stockMkt"] = (503, b"Service Unavailable")
+    result = kr_collection.collect_kind(ws, kind, clock=_clock())
+    assert result["outcome_classes"] == {"failed": 1, "empty": 0, "transient": 1}
+
+
 def test_a_kind_call_without_an_answer_is_uncertain_and_transient(ws: Workspace) -> None:
     kind = _kind_provider()
     kind.fail.add("kosdaqMkt")
