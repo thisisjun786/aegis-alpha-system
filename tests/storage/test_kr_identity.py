@@ -327,12 +327,59 @@ def test_dart_source_hash_is_stable_across_fixture_times_and_receipt_order(
     assert build_kr_registry(job, dart=[dart_source(tuple(reversed(rows)))]).raw() == first.raw()
 
 
+def test_kr_build_bytes_do_not_depend_on_row_or_source_order() -> None:
+    later = "2026-10-03T00:00:00Z"
+    eodhd = _rows(
+        eodhd_job([symbol("100010", SAMSUNG_LIKE), symbol("100015", PREFERRED)]),
+        eodhd_job(
+            [symbol("100015", PREFERRED), symbol("100010", SAMSUNG_LIKE), symbol("200010", None)],
+            retrieved=later,
+        ),
+    )
+    kind = [
+        kind_unit(*kind_listing(listings, retrieved=retrieved)).source_rows()
+        for listings, retrieved in (
+            (
+                [("합성전자", "100010", "1975-06-11"), ("합성우선", "100015", "1989-09-25")],
+                KIND_RETRIEVED,
+            ),
+            ([("합성우선", "100015", "1989-09-25"), ("합성전자", "100010", "1975-06-11")], later),
+        )
+    ]
+    dart = [
+        dart_source(dart_rows(corp_code_xml([("00100010", "합성전자", "100010")])), "dart-a"),
+        dart_source(
+            dart_rows(corp_code_xml([("00100010", "합성전자새이름", "100010")]), retrieved=later),
+            "dart-b",
+        ),
+    ]
+
+    def reordered(sources: list[SourceRows]) -> list[SourceRows]:
+        return [
+            SourceRows(source.snapshot_id, source.columns, tuple(reversed(source.rows)))
+            for source in reversed(sources)
+        ]
+
+    built = build_kr_registry(eodhd, kind, dart)
+    shuffled = build_kr_registry(reordered(eodhd), reordered(kind), reordered(dart))
+    # Each assertion cites its own row's hash and its earliest evidence, so neither the
+    # order a table's rows are read back nor the order sources are named changes a byte.
+    assert shuffled.raw() == built.raw()
+    assert shuffled.report() == built.report()
+    assert {row["source_snapshot_id"] for row in _assertions(built.document)} == {
+        eodhd[0].snapshot_id,
+        kind[0].snapshot_id,
+        dart[0].snapshot_id,
+    }
+
+
 def test_kr_sources_import_as_content_and_register_as_one_document(ws: Workspace) -> None:
     job = eodhd_unit(
         *eodhd_job([symbol("100010", SAMSUNG_LIKE), symbol("400010", FUND, kind="ETF")])
     )
     kind = kind_unit(*kind_listing([("합성전자", "100010", "1975-06-11")]))
-    dart = commit_dart(ws, dart_rows(corp_code_xml([("00100010", "합성전자", "100010")])))
+    receipts = dart_rows(corp_code_xml([("00100010", "합성전자", "100010")]))
+    dart = commit_dart(ws, receipts)
     first = [import_unit(ws, unit) for unit in (job, kind)]
     again = [import_unit(ws, unit) for unit in (job, kind)]
     assert [row["source_id"] for row in first] == [job.content.source_id, kind.content.source_id]
@@ -347,7 +394,7 @@ def test_kr_sources_import_as_content_and_register_as_one_document(ws: Workspace
         == build_kr_registry(
             [job.source_rows()],
             [kind.source_rows()],
-            [dart_source(dart_rows(corp_code_xml([("00100010", "합성전자", "100010")])), dart)],
+            [dart_source(receipts, dart)],
         ).raw()
     )
     document = decode_registry(registry.raw(), expected_file_sha256=registry.sha256())
