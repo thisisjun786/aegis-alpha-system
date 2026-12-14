@@ -120,6 +120,8 @@ class FakeProvider:
             assert body is not None
             market = dict(urllib.parse.parse_qsl(body.decode()))["marketType"]
             self.calls.append(("kind", {"marketType": market}))
+            if market in self.fail:
+                raise TransportError("synthetic transport failure")
             code, payload = self.kind[market]
             return HttpAnswer(code, (("content-type", "application/vnd.ms-excel"),), payload)
         assert method == "GET"
