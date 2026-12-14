@@ -864,7 +864,8 @@ def _ingest(
     """A mapped row's ingestion: its own time, else its source's ``sl:`` link.
 
     A mapper that derives a row from another source row (Norgate's ex-date from the next
-    session, which may sit in a later part) names it in ``_aas_also_pin`` and
+    session, or a capital step from the earlier factor row, either of which may sit in
+    another part) names it in ``_aas_also_pin`` and
     ``_aas_also_row_hash``. The row is ingested once both sources are linked, at the later
     link, and the second source's ``sl:`` link and row hash are its ``evidence_source``
     flag under the mapper's ``name@major``, so lineage names both.

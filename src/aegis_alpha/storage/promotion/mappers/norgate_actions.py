@@ -35,7 +35,12 @@ input is ``ex_date`` (``exdate_open@1``).
   when a factorless row lies between them, the step's session is unknown, so the action is
   ``invalid`` with no ratio on the row that shows it. A step on a row whose ``date`` is not
   at midnight has no ex-date, which refuses the row. ``action_id`` is
-  ``capital_adjustment:<ex-date>``.
+  ``capital_adjustment:<ex-date>``. A step reads two earlier rows, the factor row it is
+  compared with and the row just before it (one row when they are adjacent). When the
+  factor row sits in another pinned part it is the step's second source
+  (``_aas_also_pin``), else the row just before is when that one does, so the step is
+  ingested once both parts are linked. When the two sit in two different other parts, the
+  row just before is not named.
 
 Neither mapper can be partitioned: each reads the asset's neighbouring row, which a partition
 would cut off, so its partition date is always NULL and a partitioned spec is refused.
@@ -179,11 +184,21 @@ class NorgateCapitalAdjustments(_NorgateActions):
             f"SELECT *, {_DAY} AS _aas_day, CASE WHEN {usable} THEN {factor} END AS _aas_f "  # noqa: S608 -- engine-named relation
             f"FROM {source} WHERE adjustment_type = 'CAPITAL'"
         )
-        # The last factor before this row, and whether the row just before carries it.
+        # The last factor before this row, and whether the row just before carries it; the
+        # source of each, so a step can name the row it is read against.
+        before = f"{series} ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)"
+        source = "struct_pack(pin := _aas_pin, hash := _aas_row_hash)"
         steps = (
-            f"SELECT *, last_value(_aas_f IGNORE NULLS) {series} ROWS BETWEEN UNBOUNDED "  # noqa: S608 -- code-owned fragments
-            f"PRECEDING AND 1 PRECEDING) / _aas_f AS _aas_step, "
-            f"lag(_aas_f) {series}) IS NOT NULL AS _aas_adjacent FROM ({factors})"
+            f"SELECT *, last_value(_aas_f IGNORE NULLS) {before} / _aas_f AS _aas_step, "  # noqa: S608 -- code-owned fragments
+            f"lag(_aas_f) {series}) IS NOT NULL AS _aas_adjacent, "
+            f"last_value(CASE WHEN _aas_f IS NOT NULL THEN {source} END IGNORE NULLS) {before} "
+            f"AS _aas_from, lag({source}) {series}) AS _aas_prev FROM ({factors})"
+        )
+        # The second source is the factor row when it sits in another pinned part, else the
+        # factorless row just before when that one does (they are one row when adjacent).
+        also = (
+            "CASE WHEN _aas_from.pin <> _aas_pin THEN _aas_from "
+            "WHEN _aas_prev.pin <> _aas_pin THEN _aas_prev END"
         )
         return (
             self._action(zone, "capital_adjustment", "_aas_day")
@@ -191,7 +206,9 @@ class NorgateCapitalAdjustments(_NorgateActions):
             "CASE WHEN _aas_adjacent THEN CAST(_aas_step AS FLOAT) END AS ratio, "
             "CAST(NULL AS VARCHAR) AS currency, "
             "CASE WHEN _aas_adjacent THEN 'present' ELSE 'invalid' END AS value_state, "
-            "_aas_day AS _aas_t_ex_date "
+            "_aas_day AS _aas_t_ex_date, "
+            f"struct_extract({also}, 'pin') AS _aas_also_pin, "
+            f"struct_extract({also}, 'hash') AS _aas_also_row_hash "
             f"FROM ({steps}) WHERE abs(_aas_step - 1) > {STEP_TOLERANCE}"
         )
 
