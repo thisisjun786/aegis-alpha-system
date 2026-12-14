@@ -72,8 +72,8 @@ The root `conftest.py` owns network, home, data-root and disposable DB isolation
   shards by the measured seconds in `shard_weights.json`. Files sharing an xdist group form
   one indivisible shard unit, including transitive groups through a shared file. Longest
   units go first, minimizing estimated wall time `max(total / workers, longest unit)`;
-  ties use total work and shard index. All shards must use the same worker count (CI pins
-  four); serial runs use one. A file the table lacks is estimated from its test count at
+  ties use total work and shard index. All shards of one job must use the same worker count
+  (CI pins four on Linux and three on macOS); serial runs use one. A file the table lacks is estimated from its test count at
   the table's mean rate. The current table comes from all four artifacts of CI run
   [38603653880](https://github.com/thisisjun786/aegis-alpha-system/actions/runs/38603653880),
   measured with four workers per runner. Every CI `tests` shard publishes the seconds it

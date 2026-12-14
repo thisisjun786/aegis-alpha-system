@@ -2,21 +2,23 @@
 
 Follow [POLICY.md](../POLICY.md) for CI composition and local verification scope. GitHub CI runs selected independent lanes; its required gate only aggregates their results.
 
+The verification scripts run on Linux x86-64 and Apple Silicon macOS ([decision 0018](../dev-notes/decisions/0018-macos-support.md)). CI runs the database-free test lane on both: the `tests` job on `ubuntu-24.04` and the `tests-macos` job on GitHub-hosted `macos-15` (arm64). The PostgreSQL `database` lane and every other job run on Linux only.
+
 ## Current entry points
 
 | Entry point | Current behavior |
 |---|---|
 | `verify` | Full local Python regression: style, types, database-free tests (unsharded), PostgreSQL tests, package build/install smoke; the test lane budget is twice its measured serial duration |
-| `verify-lib.sh` | Shared locked preparation, validated prepared tokens, owned process handling and synthetic CLI smoke oracle |
+| `verify-lib.sh` | Shared locked preparation, validated prepared tokens, owned process handling (`verify_run`, `verify_stop_child`, the portable `verify_timeout` budget) and synthetic CLI smoke oracle |
 | `verify-lane-style` | Combined format/lint; standalone setup installs locked development tools only |
 | `verify-lane-format` / `verify-lane-lint` | Standalone ruff checks |
 | `verify-lane-types` | ty over `src`, `tests`, the CI Python entry points and the installed-scenario driver |
-| `verify-lane-test` | All `not database` tests, with `AAS_TEST_DATABASE_URL` unset, whole files, and each declared serial group, on parallel worker processes (`-n "${AAS_TEST_WORKERS:-auto}" --dist loadgroup` with `tests/scheduling.py`; `AAS_TEST_WORKERS=0` is serial); `AAS_TEST_SHARD=INDEX/COUNT` runs one deterministic file shard, as each CI `tests` matrix job does |
-| `verify-lane-database` | `database` tests using a supplied disposable test DB, or a script-owned pinned PostgreSQL container |
+| `verify-lane-test` | All `not database` tests, with `AAS_TEST_DATABASE_URL` unset, whole files, and each declared serial group, on parallel worker processes (`-n "${AAS_TEST_WORKERS:-auto}" --dist loadgroup` with `tests/scheduling.py`; `AAS_TEST_WORKERS=0` is serial); `AAS_TEST_SHARD=INDEX/COUNT` runs one deterministic file shard, as each CI `tests` and `tests-macos` matrix job does |
+| `verify-lane-database` | `database` tests using a supplied disposable test DB, or a script-owned pinned PostgreSQL container; CI runs it on Linux only |
 | `verify-lane-build` | Build wheel/sdist, install locked dependencies and wheel in a fresh environment, smoke installed CLI outside checkout, then run the installed end-to-end scenario |
 | `verify_installed_scenario.py` | Registration, run, re-read, backup, restore, refusal and recovery against the installed wheel; `seed` under the development interpreter, `scenario` under the installed one |
 | `verify-lane-container aas` | Build the selected image and smoke it with no network, host mounts, provider calls or server startup |
-| `verify-workflows` | Checksum-pinned actionlint and syntax checks for the verification shell scripts; Linux x86-64 runner tooling |
+| `verify-workflows` | Checksum-pinned actionlint and syntax checks for the verification shell scripts; pinned actionlint builds for Linux x86-64 and macOS arm64 |
 | `python3 -m scripts.ci_changes` | Complete PR diff selection and candidate parent/tree provenance; see `--help` |
 | `python3 -m scripts.ci_gate` | Strict result aggregation, without dependency setup or test execution |
 | `python3 -m scripts.ci_docs` | Changed-document links, removed-document references, whitespace and conflict markers |

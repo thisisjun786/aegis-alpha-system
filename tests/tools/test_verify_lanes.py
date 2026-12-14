@@ -17,6 +17,8 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[2]
 _FAILURE = 23
 _SIGTERM_EXIT = 143
+_EXPIRED = 124
+_SIGKILL_EXIT = 137
 _STATUS = {
     "application": "aegis-alpha-system",
     "mode": "standalone-cli",
@@ -449,6 +451,54 @@ def test_owned_command_leads_its_own_session_and_keeps_its_status(harness: Harne
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [f"status={_FAILURE}", "missing=127"]
+
+
+def test_budgeted_command_leads_its_process_group_and_keeps_its_status(harness: Harness) -> None:
+    result = harness.run(
+        'source "$FAKE_ROOT/scripts/verify-lib.sh"; rc=0; '
+        '(verify_timeout 2 30 "$FAKE_PYTHON" -c "import os, sys; '
+        'sys.exit(0 if os.getpgid(0) == os.getppid() else 9)") || rc=$?; '
+        '(verify_timeout 2 30 sh -c "exit 23") || echo "status=$?"; '
+        '(verify_timeout 2 30 missing-budgeted-command) || echo "missing=$?"; exit "$rc"',
+        FAKE_PYTHON=sys.executable,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [f"status={_FAILURE}", "missing=127"]
+
+
+@pytest.mark.parametrize(("ignore_term", "expected"), [(False, _EXPIRED), (True, _SIGKILL_EXIT)])
+def test_budget_expiry_stops_the_whole_process_group(
+    harness: Harness, *, ignore_term: bool, expected: int
+) -> None:
+    child = harness.root / "overrun.py"
+    pidfile = harness.root / "grandchild.pid"
+    child.write_text(
+        "import os, signal, subprocess\n"
+        "from pathlib import Path\n"
+        f"if {ignore_term}:\n"
+        "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "sleeper = subprocess.Popen(['sleep', '60'])\n"
+        "Path(os.environ['FAKE_ROOT'], 'grandchild.pid').write_text(str(sleeper.pid))\n"
+        "signal.pause()\n"
+    )
+    started = time.monotonic()
+    max_stop_seconds = 8  # one-second budget, two-second grace, plus launch margin
+    try:
+        # The grandchild inherits the captured output, so run() returns only after every
+        # member of the group has exited (an unreaped zombie holds no descriptors) and
+        # raises TimeoutExpired if one survives.
+        result = harness.run(
+            'source "$FAKE_ROOT/scripts/verify-lib.sh"; '
+            '(verify_timeout 2 1 "$FAKE_PYTHON" "$FAKE_ROOT/overrun.py")',
+            FAKE_PYTHON=sys.executable,
+        )
+        assert result.returncode == expected, result.stderr
+        assert time.monotonic() - started < max_stop_seconds
+        assert pidfile.is_file()
+    finally:
+        if pidfile.exists():
+            with suppress(ProcessLookupError):
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
 
 
 def test_cleanup_escalates_and_reaps_a_child_ignoring_term(harness: Harness) -> None:

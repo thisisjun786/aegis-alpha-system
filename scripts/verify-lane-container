@@ -21,14 +21,14 @@ cleanup() {
   trap - EXIT INT TERM
   verify_stop_child
   for name in ${containers[@]+"${containers[@]}"}; do
-    found="$(timeout -k 2 10 docker container inspect --format "{{index .Config.Labels \"$label\"}}" "$name" 2>/dev/null)" || continue
+    found="$(verify_timeout 2 10 docker container inspect --format "{{index .Config.Labels \"$label\"}}" "$name" 2>/dev/null)" || continue
     if [[ "$found" == "$owner" ]]; then
-      timeout -k 2 10 docker container rm --force "$name" >/dev/null || rc=1
+      (verify_timeout 2 10 docker container rm --force "$name") >/dev/null || rc=1
     fi
   done
-  found="$(timeout -k 2 10 docker image inspect --format "{{index .Config.Labels \"$label\"}}" "$image" 2>/dev/null)" || found=""
+  found="$(verify_timeout 2 10 docker image inspect --format "{{index .Config.Labels \"$label\"}}" "$image" 2>/dev/null)" || found=""
   if [[ "$found" == "$owner" ]]; then
-    timeout -k 2 10 docker image rm "$image" >/dev/null || rc=1
+    (verify_timeout 2 10 docker image rm "$image") >/dev/null || rc=1
   elif (( image_built )); then
     echo "verify: unable to verify image ownership for cleanup: $image" >&2
     (( rc != 0 )) || rc=1

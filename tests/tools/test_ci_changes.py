@@ -15,42 +15,42 @@ from scripts import ci_changes
         (["README.md"], {"docs", "package"}, []),
         (
             ["src/aegis_alpha/application/cli.py"],
-            {"docs", "style", "types", "tests", "package"},
+            {"docs", "style", "types", "tests", "tests-macos", "package"},
             [],
         ),
         (
             ["tests/data/test_api.py", "AGENTS.md"],
-            {"docs", "style", "types", "tests", "package", "database"},
+            {"docs", "style", "types", "tests", "tests-macos", "package", "database"},
             [],
         ),
         (
             ["examples/request.json"],
-            {"docs", "style", "types", "tests", "package", "container"},
+            {"docs", "style", "types", "tests", "tests-macos", "package", "container"},
             ["aas"],
         ),
         (
             ["new-subsystem/schema.sql"],
-            {"docs", "style", "types", "tests", "package", "container", "database"},
+            {"docs", "style", "types", "tests", "tests-macos", "package", "container", "database"},
             ["aas"],
         ),
         (
             ["dev-notes/archive/evidence/input.json"],
-            {"docs", "style", "types", "tests", "package", "container", "database"},
+            {"docs", "style", "types", "tests", "tests-macos", "package", "container", "database"},
             ["aas"],
         ),
         (
             ["dev-notes/archive/evidence/contract.md"],
-            {"docs", "style", "types", "tests", "package", "container", "database"},
+            {"docs", "style", "types", "tests", "tests-macos", "package", "container", "database"},
             ["aas"],
         ),
         (
             ["scripts/verify", "POLICY.md"],
-            {"docs", "style", "types", "tests", "package", "container", "database"},
+            {"docs", "style", "types", "tests", "tests-macos", "package", "container", "database"},
             ["aas"],
         ),
         (
             [],
-            {"docs", "style", "types", "tests", "package", "container", "database"},
+            {"docs", "style", "types", "tests", "tests-macos", "package", "container", "database"},
             ["aas"],
         ),
     ],
@@ -152,7 +152,9 @@ def test_candidate_and_outputs_bind_both_parents(
     assert result["head"] == head
     assert result["candidate"] == candidate
     assert result["tree"] == ci_changes.git("rev-parse", "HEAD^{tree}").decode().strip()
-    assert json.loads(json.dumps(result))["jobs"]["tests"] is False
+    jobs = json.loads(json.dumps(result))["jobs"]
+    assert jobs["tests"] is False
+    assert jobs["tests-macos"] is False
     with pytest.raises(ValueError, match="parents"):
         ci_changes.selection(
             head, base, candidate, head_ref="feature", base_repo_id="11", head_repo_id="12"
@@ -198,6 +200,7 @@ def test_engine_gets_app_scope(path: str) -> None:
         "style",
         "types",
         "tests",
+        "tests-macos",
         "package",
     }
     assert images == []
