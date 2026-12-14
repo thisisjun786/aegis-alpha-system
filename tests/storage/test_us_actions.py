@@ -27,6 +27,7 @@ from aegis_alpha.storage.identity import mint_instrument, parse_registry, regist
 from aegis_alpha.storage.kr_identity import UNBOUNDED
 from aegis_alpha.storage.market import publish_generation
 from aegis_alpha.storage.market_inputs import GenerationPin
+from aegis_alpha.storage.promotion import formats
 from aegis_alpha.storage.promotion.engine import promote
 from aegis_alpha.storage.promotion.mappers import REGISTRY, IdentityKey, mapper
 from aegis_alpha.storage.raw import put_raw
@@ -722,6 +723,117 @@ def test_norgate_dividend_ex_date_from_another_part_records_both_sources(ws: Wor
     assert flags == {
         seven_cross[3]: f"sl:{second} {seven_next[2]}",
         eight_cross[3]: f"sl:{first} {eight_next[2]}",
+    }
+
+
+def _row_hash(row: dict[str, object]) -> str:
+    """``aas-source-row-v1`` of one synthetic part row, its columns in part schema order."""
+    moment = row["date"]
+    assert isinstance(moment, datetime)
+    nanos = (moment - datetime(1970, 1, 1)) // timedelta(microseconds=1) * 1000  # noqa: DTZ001
+    return formats.source_row_hash(
+        [
+            (name, formats.LocalNanoseconds(nanos) if name == "date" else row[name])
+            for name in PART_SCHEMA.names
+        ]
+    )
+
+
+def test_norgate_capital_step_from_another_part_records_both_sources(ws: Workspace) -> None:
+    days = [date(2020, 8, 26), date(2020, 8, 27), date(2020, 8, 28)]
+    # Each asset steps on its last row. Asset 7's factor 4 sits in the second part and its
+    # step to 1 in the first; asset 11 the other way round; asset 8 keeps both in the first.
+    # Assets 9 and 10 put a factorless row before the step, so the step is invalid: asset
+    # 9's factor row sits in the second part, asset 10's factorless row does.
+    rows = {
+        "7f": _part(7, days[0], 10.0, 40.0),
+        "7": _part(7, days[1], 10.0, 10.0),
+        "8f": _part(8, days[0], 10.0, 20.0),
+        "8": _part(8, days[1], 10.0, 10.0),
+        "9f": _part(9, days[0], 10.0, 40.0),
+        "9n": _part(9, days[1], 0.0, 40.0),
+        "9": _part(9, days[2], 10.0, 10.0),
+        "10f": _part(10, days[0], 10.0, 30.0),
+        "10n": _part(10, days[1], 0.0, 30.0),
+        "10": _part(10, days[2], 10.0, 10.0),
+        "11f": _part(11, days[0], 10.0, 50.0),
+        "11": _part(11, days[1], 10.0, 10.0),
+    }
+    in_second = {"7f", "9f", "10n", "11"}
+    first, second = (
+        commit(
+            ws,
+            "norgate-adjusted-part",
+            "observations",
+            _arrow([row for key, row in rows.items() if (key in in_second) is later], PART_SCHEMA),
+        )
+        for later in (False, True)
+    )
+    early, late = link_instant(ws, first), link_instant(ws, second)
+    assert early < late
+    identity = _register(ws, first, [7, 8, 9, 10, 11])
+    opens = {day: _edt_start(day) + 9 * HOUR + 30 * 60 * 10**6 for day in days}
+    calendar = publish_calendar(
+        ws,
+        {day: (opened, opened + 6 * HOUR + 30 * 60 * 10**6) for day, opened in opens.items()},
+        dataset="sessions.xnys",
+        calendar_id="XNYS",
+    )
+    applied = promote(
+        ws,
+        *_spec(
+            [_pin(ws, first, "observations"), _pin(ws, second, "observations")],
+            identity,
+            calendar,
+            mapper_name="norgate.capital_adjustments@1",
+            decimals={"ratio": "float_shortest@1"},
+        ),
+        apply=True,
+    )
+    assert applied["rows"] == {"ok": 5}
+    stored = {
+        row[0]: row[1:]
+        for row in ws.market.execute(
+            "SELECT instrument_id, action_id, ratio, value_state, ingested_at_us, "
+            "source_snapshot_id, source_row_hash, revision_id FROM corporate_actions"
+        ).fetchall()
+    }
+    flags = dict(
+        ws.market.execute(
+            "SELECT revision_id, detail FROM quality_flags "
+            "WHERE rule_id = 'norgate.capital_adjustments' AND rule_version = '1' "
+            "AND flag = 'evidence_source'"
+        ).fetchall()
+    )
+    found = {
+        asset: stored[mint_instrument("norgate_assetid", str(asset))] for asset in (7, 8, 9, 10, 11)
+    }
+    # Each action's own source row is the step row itself.
+    for asset, values in found.items():
+        assert values[5] == _row_hash(rows[str(asset)])
+    # The values are the step's alone, wherever its neighbours sit.
+    assert {asset: values[:3] for asset, values in found.items()} == {
+        7: ("capital_adjustment:2020-08-27", Decimal(4), "present"),
+        8: ("capital_adjustment:2020-08-27", Decimal(2), "present"),
+        9: ("capital_adjustment:2020-08-28", None, "invalid"),
+        10: ("capital_adjustment:2020-08-28", None, "invalid"),
+        11: ("capital_adjustment:2020-08-27", Decimal(5), "present"),
+    }
+    # A step keeps its own source and is ingested once the row it is read against is
+    # linked too: the factor row, or else the factorless row just before it.
+    assert {asset: values[3:5] for asset, values in found.items()} == {
+        7: (late, "sl:" + first),
+        8: (early, "sl:" + first),
+        9: (late, "sl:" + first),
+        10: (late, "sl:" + first),
+        11: (late, "sl:" + second),
+    }
+    # Lineage names that second row; a step whose neighbours share its part names none.
+    assert flags == {
+        found[7][6]: f"sl:{second} {_row_hash(rows['7f'])}",
+        found[9][6]: f"sl:{second} {_row_hash(rows['9f'])}",
+        found[10][6]: f"sl:{second} {_row_hash(rows['10n'])}",
+        found[11][6]: f"sl:{first} {_row_hash(rows['11f'])}",
     }
 
 
