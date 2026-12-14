@@ -2725,6 +2725,10 @@ state v3는 테이블을 바꾸지 않는다. 두 저장소가 언제나 같은 
   테이블마다 commit manifest의 열이 정확히 비교 열과 `uncompared`의 합이어야 하고, 아니면 group은
   `uncompared_columns_differ`로 거부된다. 비교 열을 `uncompared`에 넣은 문서는 읽기 전에 거부한다. 그래서
   비교에서 빠지는 열은 언제나 hash된 문서에 이름으로 적힌 소유자의 허가이고, 조용히 빠지지 않는다.
+- 선택 필드 `equivalence`는 동치를 어떻게 셀지 정한다. 생략하거나 `"multiset"`이면 행 multiset을 비교하고,
+  `"distinct"`이면 정확히 같은 행을 한 번만 세는 행 집합을 비교한다. 다른 값은 데이터를 읽기 전에 거부한다.
+  `distinct`는 정확한 중복 행이 섞인 legacy 사본처럼 중복 말고는 동치 원천과 같은 원천을 위한 소유자의
+  opt-in이며, 그 중복 행은 은퇴 뒤 백업이나 원본 bytes에서만 다시 얻는다.
 - 같은 원천 테이블은 한 group에서만 은퇴하고, 은퇴할 원천은 어느 group의 동치 원천도 될 수 없다. 은퇴할
   원천의 모든 테이블이 어떤 group의 비교 대상이어야 한다. 알 수 없는 필드, 빈 목록, 중복, 열 수 불일치는
   데이터를 읽기 전에 거부한다.
@@ -2742,9 +2746,16 @@ state v3는 테이블을 바꾸지 않는다. 두 저장소가 언제나 같은 
    열(종목·날짜에 대응하는 열)도 비교 열에 넣는다. 열 이름은 은퇴
    쪽의 이름을 쓰고, 각 셀은 정확한 형태로 부호화한다. 정수는 `int`, binary64(그리고 넓힌 binary32)는
    `float`, 날짜는 `date`, timestamp는 UTC microsecond `utc_us`, 소수 12자리 이하의 decimal은 scale 12의
-   `decimal`, 문자열은 `text`, 불리언은 `bool`이다. 정확한 형태가 없는 값(int64를 넘는 정수, NaN, 무한대)이나
+   `decimal`, 문자열은 `text`, 불리언은 `bool`이다. 정확한 형태가 없는 값(int64를 넘는 정수, NaN, 무한대, 무한 timestamp, 0001–9999년 밖의 날짜)이나
    다른 타입(binary, list 등)은 group을 거부한다. 양쪽 행 수가 다르거나 열 타입이 다르면 계산 없이 거부한다.
    DuckDB가 행을 부호화해 정렬하고 Python은 할당 안의 배치로 digest만 계산한다.
+   `distinct` group은 양쪽 행 수가 달라도 된다. 테이블마다 행 수가 commit manifest와 같은지는 똑같이
+   확인한 뒤, 정렬한 부호화 행에서 바로 앞 행과 같은 행을 건너뛰어 distinct 행만 같은 `aas-rowset-v1`로
+   hash한다(새 rowset 형식은 없다). 부호화는 단사이므로 같은 부호화는 같은 행이다. header가 행 수를 먼저
+   담으므로 정렬한 행을 두 번 읽는다(한 번은 세고 한 번은 hash한다). 각 읽기는 multiset digest와 같은
+   DuckDB 정렬이라 계산 예산 안에서 디스크로 넘치며, DuckDB `DISTINCT`의 hash table처럼 행 수에 비례하는
+   메모리를 요구하지 않는다. distinct 행 수가 다르면 `distinct_row_counts_differ`, digest가 다르면
+   `not_equivalent`로 거부한다.
 3. **다른 장치 백업**: `--backup`의 백업은 모든 파일을 다시 해시해 검증되고, 같은 설치본의 것이며,
    설치본의 루트·state·market·`raw/`와 다른 장치에 있다. 백업의 market 저장소에는 원천마다 같은 commit
    manifest와 그 manifest가 나열한 모든 테이블이 같은 행 수로 있고, 그 테이블의 행은 백업 안에서 commit이
@@ -2753,11 +2764,14 @@ state v3는 테이블을 바꾸지 않는다. 두 저장소가 언제나 같은 
    `backup_id`는 백업 `backup.json`의 SHA-256이다.
 
 이미 은퇴한 원천의 동치 원천이었던 원천은 은퇴하지 않는다. 은퇴의 증명이 가리키는 원천이 사라지지
-않게 하기 위해서다. 같은 group을 다시 요청하면 `already_retired`로 보고하고 아무것도 쓰지 않는다.
+않게 하기 위해서다. 같은 group을 다시 요청하면 `already_retired`로 보고하고 아무것도 쓰지 않는다. 은퇴한
+원천을 다른 `equivalence_spec`(다른 동치 방식 포함)으로 요청한 group은 `retired_under_another_equivalence`로
+거부한다.
 
 `--plan`은 설치본을 읽기 전용으로 열고 group별 상태(`retire`·`refused`·`already_retired`), 이유, 증명 범위
-(`compared`: 모든 열이면 `all_columns`, `uncompared`가 있으면 `partial_columns`)와 `uncompared_columns`, 양쪽 행
-수와 digest, 원천별 실제 비교 밖 열(`uncompared_columns`)·참조 위치와 이유, 부분 열 group 수
+(`compared`: 모든 열이면 `all_columns`, `uncompared`가 있으면 `partial_columns`)와 `uncompared_columns`, 동치
+방식(`equivalence`), 양쪽 행 수와 distinct 행 수(`distinct_rows`·`equivalent_distinct_rows`, multiset이면 `null`),
+digest, 원천별 실제 비교 밖 열(`uncompared_columns`)·참조 위치와 이유, 부분 열 group 수
 (`partial_column_groups`), 후보·은퇴 가능 원천과 행의 합계를 보고한다. v1 state에서는 계획만
 하고 `apply_needs_v2`를 보고한다. `--apply`는 다음 순서로 진행한다.
 
@@ -2766,7 +2780,9 @@ state v3는 테이블을 바꾸지 않는다. 두 저장소가 언제나 같은 
 2. 계획을 다시 세우고 은퇴할 원천마다 기록을 만든다. 기록은 `source_id`, `digest`(commit manifest 텍스트의
    SHA-256. manifest는 테이블별 행 수와 내용 digest를 담고 marker에 남는다), `rows`, group의 `reason`,
    `equivalent_to_source_id`(동치 쪽 첫 원천), `equivalence_spec`(양쪽 원천·테이블·비교 열과 `uncompared`를
-   담은 group의 정규 JSON), `equivalence_digest`, `backup_id`다.
+   담은 group의 정규 JSON. `distinct` group이면 `"equivalence":"distinct"`를 더 담고, multiset group은 이
+   필드가 없어 이전에 기록한 text와 bytes가 같다), `equivalence_digest`(`distinct`면 distinct 행의 digest),
+   `backup_id`다. `rows`는 언제나 commit manifest의 행 수다.
 3. 기록 문서(`aas-source-retirement-records-v1`, 은퇴 시각 포함)를 `raw/`에 보존하고 그 해시를 payload로
    `source-retire` intent를 기록한다. intent ID는 `source-retire:` + request hash이고, request hash는
    `aas-source-retirement-request-v1`(`spec_sha256`, `backup_id`, 시각을 뺀 기록 목록)의 정규 JSON SHA-256이다.
@@ -3533,3 +3549,10 @@ checksum은 테스트에 기록된 값으로 고정된다.
 | DV-650 | `failed` KIND 목록(403·400·404, 상장법인목록 표가 아닌 답)은 KIND를 `stopped_providers`에 넣고 유지보수 종료 코드 1을 낸다 | `tests/application/test_maintain.py::test_a_failed_kind_answer_is_counted_and_stops_kind` | 구현 |
 | DV-651 | Qveris 보고의 `warnings.by_dataset`은 `market:dataset`마다 최상위와 같은 모양(`asks`, `decisions`, `held_rows`, `unjudged`, `by_reason`)으로 경고 묻기를 세고, 최상위 값은 그대로다 | `tests/application/test_maintain_qveris.py::test_warnings_are_counted_per_dataset_and_their_totals_are_unchanged` | 구현 |
 | DV-652 | 읽는 route가 없는 US 분할·배당 보류 테이블과 FX 보류 테이블은 승격되지 않고 `unmapped`에 dataset별 테이블 수로 남으며, KR 보류 route가 읽는 KR 테이블은 세지 않는다 | `tests/storage/test_qveris_actions.py::test_held_us_action_and_fx_tables_no_route_reads_are_reported_unmapped` | 구현 |
+| DV-653 | 모든 원천이 다른 `equivalence_spec`으로 은퇴한 group은 계획을 멈추지 않고 `retired_under_another_equivalence`로 거부된다 | `tests/storage/test_source_retirement.py::test_a_group_retired_under_another_proof_is_refused` | 구현 |
+| DV-654 | `"equivalence": "distinct"` group은 정확한 중복 행만 더 가진 원천을 distinct 행의 `aas-rowset-v1` digest로 은퇴하고, 같은 원천의 기본 group은 `row_counts_differ`로 거부하며, 기록은 원래 행 수와 `"equivalence":"distinct"`를 담고, 중단된 적용은 recover가 끝내며, 다시 요청하면 `already_retired`, multiset으로 요청하면 `retired_under_another_equivalence`다 | `tests/storage/test_source_retirement.py::test_a_distinct_group_retires_a_copy_with_exact_duplicates` | 구현 |
+| DV-655 | `distinct` group은 distinct 행 수가 다르면 `distinct_row_counts_differ`, 같은 수의 다른 행이면 `not_equivalent`로 거부한다 | `tests/storage/test_source_retirement.py::test_a_distinct_group_refuses_different_distinct_rows` | 구현 |
+| DV-656 | `distinct` group도 중복을 지우기 전에 테이블마다 행 수가 commit manifest와 같은지 확인해, 한 테이블이 잃은 중복을 다른 테이블이 얻어 합계가 같아도 거부한다 | `tests/storage/test_source_retirement.py::test_a_distinct_group_still_counts_every_stored_row` | 구현 |
+| DV-657 | `equivalence`는 `multiset`과 `distinct`만 받고, 명시한 `multiset`은 생략과 같은 `equivalence_spec`이다 | `tests/storage/test_source_retirement.py::test_the_equivalence_mode_is_read_exactly` | 구현 |
+| DV-658 | multiset과 distinct group의 `equivalence_spec` text는 고정 입력과 기대 bytes로 고정돼 있다 | `tests/storage/test_source_retirement.py::test_equivalence_spec_text_is_frozen` | 구현 |
+| DV-659 | 무한 timestamp와 0001-01-01–9999-12-31 밖의 날짜는 NULL이나 길이가 다른 날짜로 부호화되지 않고 group을 `values_not_encodable`로 거부한다 | `tests/storage/test_source_retirement.py::test_values_without_an_exact_rowset_form_refuse_the_group` | 구현 |

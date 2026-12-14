@@ -41,6 +41,7 @@ from tests.storage.promotion_support import (
     spec as promotion_spec,
 )
 from tests.storage.retirement_support import (
+    COLUMNS,
     ROWS,
     SEEN,
     commit,
@@ -384,6 +385,12 @@ def test_equivalence_digest_is_rowset_v1_of_typed_cells(writable: Workspace) -> 
         (pa.field("x", pa.uint64()), [1, 2**63], "values_not_encodable"),
         (pa.field("x", pa.binary()), [b"a", b"b"], "column_type_unsupported"),
         (pa.field("x", pa.timestamp("ns")), [1_000, 1_001], "values_not_encodable"),
+        # The largest int64 instant is DuckDB's infinity, which has no epoch value.
+        (pa.field("x", pa.timestamp("us")), [1, 2**63 - 1], "values_not_encodable"),
+        (pa.field("x", pa.timestamp("ns")), [1_000, 2**63 - 1], "values_not_encodable"),
+        # Day 2932897 is 10000-01-01; the largest int32 day is DuckDB's infinity.
+        (pa.field("x", pa.date32()), [0, 2_932_897], "values_not_encodable"),
+        (pa.field("x", pa.date32()), [0, 2**31 - 1], "values_not_encodable"),
     ],
 )
 def test_values_without_an_exact_rowset_form_refuse_the_group(
@@ -794,3 +801,182 @@ def test_records_recovery_cannot_read_are_never_prepared(
             "SELECT count(*) FROM storage_operations WHERE kind='source-retire'"
         ).fetchone()
         assert tuple(row) == (0,)
+
+
+# ROWS holds one exact duplicate (ROWS[4] is ROWS[0]): its distinct rows are ROWS[:4].
+_NOISY = (*ROWS, ROWS[1], ROWS[1])[::-1]
+
+
+def test_a_distinct_group_retires_a_copy_with_exact_duplicates(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with open_workspace(home, writable=True, strategy_write=True) as workspace:
+        export = commit(workspace, "export", ROWS[:4])
+        noisy = commit(workspace, "noisy", _NOISY, path="normalized")
+    backup(home, tmp_path / "backup")
+    other_device(monkeypatch, tmp_path / "backup")
+    distinct = spec(group([noisy], [export], equivalence="distinct"))
+    with open_workspace(home, writable=True, strategy_write=True) as workspace:
+        default = retire_sources(
+            workspace, spec(group([noisy], [export])), backup_root=tmp_path / "backup", apply=False
+        )
+        assert _group_status(default) == [("refused", ["row_counts_differ"])]
+        (multiset,) = cast("list[dict[str, object]]", default["groups"])
+        assert (multiset["equivalence"], multiset["distinct_rows"]) == ("multiset", None)
+        planned = retire_sources(workspace, distinct, backup_root=tmp_path / "backup", apply=False)
+        (reported,) = cast("list[dict[str, object]]", planned["groups"])
+        assert {
+            key: reported[key]
+            for key in (
+                "status",
+                "equivalence",
+                "rows",
+                "equivalent_rows",
+                "distinct_rows",
+                "equivalent_distinct_rows",
+                "retire_digest",
+                "equivalent_digest",
+            )
+        } == {
+            "status": "retire",
+            "equivalence": "distinct",
+            "rows": len(_NOISY),
+            "equivalent_rows": 4,
+            "distinct_rows": 4,
+            "equivalent_distinct_rows": 4,
+            "retire_digest": _expected_digest(ROWS[:4]),
+            "equivalent_digest": _expected_digest(ROWS[:4]),
+        }
+        assert planned["retirable_rows"] == len(_NOISY)
+        with monkeypatch.context() as patched:
+
+            def crash(_connection: object) -> object:
+                raise RuntimeError("stopped after the tables were dropped")
+
+            patched.setattr(source_retirement, "atomic", crash)
+            with pytest.raises(RuntimeError, match="stopped"):
+                retire_sources(workspace, distinct, backup_root=tmp_path / "backup", apply=True)
+        assert not _present(workspace, noisy)
+        recover_operations(workspace)
+        record = _records(workspace)[noisy]
+        assert record["rows"] == len(_NOISY)
+        assert record["equivalence_digest"] == _expected_digest(ROWS[:4])
+        assert json.loads(str(record["equivalence_spec"]))["equivalence"] == "distinct"
+        again = retire_sources(workspace, distinct, backup_root=tmp_path / "backup", apply=True)
+        assert (again["retired"], _group_status(again)) == ([], [("already_retired", [])])
+        other = retire_sources(
+            workspace, spec(group([noisy], [export])), backup_root=tmp_path / "backup", apply=True
+        )
+        assert _group_status(other) == [("refused", ["retired_under_another_equivalence"])]
+        assert verify_workspace(workspace)["pending_operations"] == 0
+
+
+def test_a_distinct_group_refuses_different_distinct_rows(writable: Workspace) -> None:
+    export = commit(writable, "export", ROWS[:4])
+    short = commit(writable, "short", (*ROWS[:3], *ROWS[:3]))
+    changed_row = ("AAA", date(2025, 1, 2), 1.0, 1, SEEN, True)
+    changed = commit(writable, "changed", (*ROWS[:3], changed_row, changed_row))
+    plan = plan_retirement(
+        writable,
+        spec(
+            group([short], [export], equivalence="distinct"),
+            group([changed], [export], equivalence="distinct"),
+        ),
+        backup_root=None,
+    )
+    assert [result.reasons for result in plan.groups] == [
+        ["backup_missing", "distinct_row_counts_differ"],
+        ["backup_missing", "not_equivalent"],
+    ]
+    assert [result.retire_distinct_rows for result in plan.groups] == [3, 4]
+
+
+def test_a_distinct_group_still_counts_every_stored_row(writable: Workspace) -> None:
+    export = commit(writable, "export", ROWS[:4])
+    first = commit(writable, "first", _NOISY, path="part-0")
+    second = commit(writable, "second", _NOISY, path="part-1")
+    request = spec(group([first, second], [export], equivalence="distinct"))
+    planned = plan_retirement(writable, request, backup_root=None)
+    assert planned.groups[0].reasons == ["backup_missing"]
+    first_table, second_table = (
+        json.loads(str(row[0]))["tables"][0]["target"]
+        for row in writable.market.execute(
+            "SELECT manifest_json FROM source_library_commits WHERE source_id IN (?, ?) "
+            "ORDER BY source_id=?",
+            [first, second, second],
+        ).fetchall()
+    )
+    # One table loses a duplicate the other gains: the side's total and its distinct rows
+    # stay the same, and neither table matches its commit any more.
+    writable.market.execute(f'DELETE FROM "{first_table}" WHERE _aas_ordinal=0')  # noqa: S608
+    writable.market.execute(
+        f'INSERT INTO "{second_table}" SELECT * FROM "{second_table}" '  # noqa: S608
+        "WHERE _aas_ordinal=0"
+    )
+    with pytest.raises(ValueError, match="commit manifest"):
+        plan_retirement(writable, request, backup_root=None)
+
+
+def test_the_equivalence_mode_is_read_exactly(writable: Workspace) -> None:
+    export = commit(writable, "export")
+    copy = commit(writable, "copy")
+    for mode in ("set", "Distinct", True, None):
+        body = {
+            "schema_version": "aas-source-retirement-v1",
+            "groups": [{**group([copy], [export]), "equivalence": mode}],
+        }
+        raw = json.dumps(body).encode()
+        with pytest.raises(RetirementError, match="equivalence"):
+            source_retirement.parse_spec(raw, hashlib.sha256(raw).hexdigest())
+    omitted, explicit = (
+        spec(group([copy], [export], equivalence=mode)).groups[0] for mode in (None, "multiset")
+    )
+    assert explicit.equivalence_spec() == omitted.equivalence_spec()
+
+
+def test_equivalence_spec_text_is_frozen() -> None:
+    sources = ["synthetic-bars-" + letter * 64 for letter in "ab"]
+    groups = [
+        {
+            "reason": "a copy",
+            "uncompared": ["path"],
+            "retire": {"sources": sources[:1], "table": "bars", "columns": ["s", "d"]},
+            "equivalent": {"sources": sources[1:], "table": "bars", "columns": ["x", "y"]},
+            **extra,
+        }
+        for extra in ({}, {"equivalence": "distinct"})
+    ]
+    multiset, distinct = (
+        source_retirement.parse_spec(raw, hashlib.sha256(raw).hexdigest()).groups[0]
+        for raw in (
+            json.dumps({"schema_version": "aas-source-retirement-v1", "groups": [item]}).encode()
+            for item in groups
+        )
+    )
+    body = (
+        '"equivalent":{"columns":["x","y"],"sources":["synthetic-bars-'
+        + "b" * 64
+        + '"],"table":"bars"},"format":"aas-source-equivalence-v1","retire":{"columns":["s","d"],'
+        '"sources":["synthetic-bars-' + "a" * 64 + '"],"table":"bars"},'
+        '"rowset_format":"aas-rowset-v1","uncompared":["path"]}'
+    )
+    # A multiset group records the text it recorded before distinct groups existed.
+    assert multiset.equivalence_spec() == "{" + body
+    assert distinct.equivalence_spec() == '{"equivalence":"distinct",' + body
+
+
+def test_a_group_retired_under_another_proof_is_refused(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with open_workspace(home, writable=True, strategy_write=True) as workspace:
+        export = commit(workspace, "export")
+        copy = commit(workspace, "copy", ROWS[::-1], path="normalized")
+    backup(home, tmp_path / "backup")
+    other_device(monkeypatch, tmp_path / "backup")
+    with open_workspace(home, writable=True, strategy_write=True) as workspace:
+        retire_sources(
+            workspace, spec(group([copy], [export])), backup_root=tmp_path / "backup", apply=True
+        )
+        fewer = spec(group([copy], [export], columns=COLUMNS[:5], uncompared=["ok", "path"]))
+        planned = retire_sources(workspace, fewer, backup_root=tmp_path / "backup", apply=False)
+        assert _group_status(planned) == [("refused", ["retired_under_another_equivalence"])]

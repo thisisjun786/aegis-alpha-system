@@ -79,11 +79,17 @@ def group(  # noqa: PLR0913 -- every field a test varies
     equivalent_columns: Sequence[str] | None = None,
     uncompared: Sequence[str] | None = None,
     reason: str = "a copy of the export",
+    equivalence: object = None,
 ) -> dict[str, object]:
-    """One group; by default the ``path`` column of ``bars`` is the one left uncompared."""
+    """One group; by default the ``path`` column of ``bars`` is the one left uncompared.
+
+    ``equivalence`` is written only when given, as a document that omits it would be.
+    """
     if uncompared is None:
         uncompared = ["path"] if tuple(columns) == COLUMNS else []
+    mode = {} if equivalence is None else {"equivalence": equivalence}
     return {
+        **mode,
         "reason": reason,
         "uncompared": list(uncompared),
         "retire": {"sources": list(retire), "table": "bars", "columns": list(columns)},
