@@ -1842,6 +1842,7 @@ US 일간 bulk route는 `eodhd.bulk_quarantine@2`다. 부분 응답 행과 impor
 | `held_rows` | 값 검사를 어겨 그 사유로 보류된 행 수 합 |
 | `unjudged` | 행을 읽어 판정할 수 없었던 묻기 수(종목 목록 등). 다시 묻지 않는다 |
 | `by_reason` | 경고 page를 기록된 `reason_code`·`provider_status_code`별로 센 것과 raw·valid 행 수가 같은(`counts_equal`)·다른(`counts_differ`)·알 수 없는(`counts_unknown`) page 수. 값이 없거나 문자열·정수가 아니면 `unclassified`이고 코드의 뜻은 해석하지 않는다 |
+| `by_dataset` | 경고 묻기의 `market:dataset`(예: `KR:prices`, `US:splits`)마다 위 다섯 필드를 같은 모양으로 센 것. 키는 정렬되고, 경고 묻기가 없으면 `{}`다 |
 
 `quarantine_candidates`는 execute가 5xx이고 `execution_id`가 없으며 raw root에 남은 정산 조회(`audits/`)가 모두
 사용 이벤트를 찾지 못한 미정산 page다(`job_id`, `page`, `http_status`, `settlement_reads_without_usage`). 후보는

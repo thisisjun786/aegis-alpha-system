@@ -3529,3 +3529,4 @@ checksum은 테스트에 기록된 값으로 고정된다.
 | DV-648 | 답을 받지 못한 KIND 호출은 원장과 목록 항목에서 `uncertain`이고 `transient`로 센다 | `tests/storage/test_kr_collection.py::test_a_kind_call_without_an_answer_is_uncertain_and_transient` | 구현 |
 | DV-649 | 유지보수 보고의 `outcome_classes`는 kind에도 같은 키로 그 단계의 수를 싣고, `transient` KIND 목록(5xx·429·310·답 없음)은 KIND를 멈춘 공급자로 만들지 않아 종료 코드가 0이다 | `tests/application/test_maintain.py::test_a_transient_kind_failure_is_counted_and_does_not_stop_the_run` | 구현 |
 | DV-650 | `failed` KIND 목록(403·400·404, 상장법인목록 표가 아닌 답)은 KIND를 `stopped_providers`에 넣고 유지보수 종료 코드 1을 낸다 | `tests/application/test_maintain.py::test_a_failed_kind_answer_is_counted_and_stops_kind` | 구현 |
+| DV-651 | Qveris 보고의 `warnings.by_dataset`은 `market:dataset`마다 최상위와 같은 모양(`asks`, `decisions`, `held_rows`, `unjudged`, `by_reason`)으로 경고 묻기를 세고, 최상위 값은 그대로다 | `tests/application/test_maintain_qveris.py::test_warnings_are_counted_per_dataset_and_their_totals_are_unchanged` | 구현 |

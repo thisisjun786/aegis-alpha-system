@@ -517,8 +517,19 @@ def warning_summary(warned: Sequence[tuple[RawAsk, str, int | None]]) -> dict[st
     Pages are counted by (``reason_code``, ``provider_status_code``) as recorded, a missing
     or non-scalar code as ``unclassified``, with whether the page's raw and valid result
     counts are equal, differ or are unknown. ``unjudged`` asks are those whose rows could
-    not be read for the value checks.
+    not be read for the value checks. ``by_dataset`` holds the same counts for each
+    ``market:dataset`` of the asks.
     """
+    datasets: dict[str, list[tuple[RawAsk, str, int | None]]] = {}
+    for item in warned:
+        datasets.setdefault(f"{item[0].job.market}:{item[0].job.dataset}", []).append(item)
+    return {
+        **_warning_counts(warned),
+        "by_dataset": {key: _warning_counts(items) for key, items in sorted(datasets.items())},
+    }
+
+
+def _warning_counts(warned: Sequence[tuple[RawAsk, str, int | None]]) -> dict[str, object]:
     pages: dict[tuple[str, str], dict[str, int]] = {}
     decisions: dict[str, int] = {}
     for ask, decision, _ in warned:
