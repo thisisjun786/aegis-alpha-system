@@ -382,6 +382,31 @@ def test_verify_passes_when_no_process_memory_source_is_readable(
     _assert_phase_memory(report)
 
 
+def _duckdb_bytes(report: dict[str, object], name: str, edge: str) -> int:
+    memory = report["phase_memory"]
+    assert isinstance(memory, dict)
+    return int(memory[name][edge]["duckdb_memory_bytes"])
+
+
+def test_a_read_only_verify_releases_the_audits_duckdb_buffers_before_raw(
+    tmp_path: Path,
+) -> None:
+    """Only a read-only verification reopens its market; both report the same."""
+    home, _, _ = digest_home(tmp_path)
+    read_only = _report(home)
+    assert _duckdb_bytes(read_only, "raw", "start") < _duckdb_bytes(
+        read_only, "market_audit", "end"
+    )
+    with open_workspace(home, writable=True) as workspace:
+        market = workspace.market
+        writable = verify_report(workspace)
+        # Backup, compact and migrate verify on their writable handle and go on using it.
+        assert workspace.market is market
+        assert market.execute("SELECT count(*) FROM store_info").fetchone() == (1,)
+    assert _duckdb_bytes(writable, "raw", "start") == _duckdb_bytes(writable, "market_audit", "end")
+    assert _logical(writable) == _logical(read_only)
+
+
 def test_a_closed_market_connection_leaves_duckdb_out_of_the_sample() -> None:
     connection = duckdb.connect()
     connection.close()

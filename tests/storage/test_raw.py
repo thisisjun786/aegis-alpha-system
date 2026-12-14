@@ -23,6 +23,38 @@ def test_no_clobber_raw_hash_and_tamper(tmp_path: Path) -> None:
         verify_raw(tmp_path, relative, digest, size)
 
 
+_DONTNEED = 4
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_verify_raw_advises_dropping_cached_pages_after_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, refused: bool
+) -> None:
+    """The advice follows the hash on the file read; a refused advice changes nothing."""
+    relative, digest, size = put_raw(tmp_path, b"synthetic")
+    advised: list[tuple[int, int, int, int]] = []
+
+    def advise(descriptor: int, offset: int, length: int, advice: int) -> None:
+        advised.append((os.fstat(descriptor).st_ino, offset, length, advice))
+        if refused:
+            raise OSError("advice refused")
+
+    monkeypatch.setattr(os, "posix_fadvise", advise, raising=False)
+    monkeypatch.setattr(os, "POSIX_FADV_DONTNEED", _DONTNEED, raising=False)
+    verify_raw(tmp_path, relative, digest, size)
+    assert advised == [((tmp_path / relative).stat().st_ino, 0, 0, _DONTNEED)]
+    (tmp_path / relative).write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="checksum"):
+        verify_raw(tmp_path, relative, digest, size)
+    assert advised[1:] == advised[:1]
+
+
+def test_verify_raw_without_posix_fadvise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    relative, digest, size = put_raw(tmp_path, b"synthetic")
+    monkeypatch.delattr(os, "posix_fadvise", raising=False)
+    verify_raw(tmp_path, relative, digest, size)
+
+
 def test_raw_escapes_rejected(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="reference"):
         verify_raw(tmp_path, "../anything", "a" * 64, 1)
