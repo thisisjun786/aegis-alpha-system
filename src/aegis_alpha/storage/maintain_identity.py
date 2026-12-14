@@ -30,7 +30,7 @@ one run at a time give the claims one build of all of them gives. Its report
 is ``us_symbols``; the KR report keys are unchanged.
 
 ``step_seconds`` holds the wall seconds of each step the run took, which run in this
-order: ``kr_sources`` (the snapshot, links and KR sources), ``kr_build`` and
+order: ``kr_sources`` (the snapshot, links, KR sources and US lists), ``kr_build`` and
 ``kr_register``, ``us_sources``, ``us_build`` and ``us_register``, then ``snapshot``. A
 step the run skipped is absent; times never change what a run registers or pins.
 """
@@ -47,7 +47,7 @@ from aegis_alpha.storage.provider_collection import committed_tables
 from aegis_alpha.storage.source_identity import LINK_PREFIX
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from aegis_alpha.storage.workspace import Workspace
 
@@ -68,8 +68,11 @@ def _linked(workspace: Workspace) -> dict[str, int]:
     }
 
 
-def _sources(workspace: Workspace) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """Committed KR identity sources by build slot (``eodhd``, ``kind``, ``dart``).
+def _sources(
+    workspace: Workspace, us: Mapping[str, int]
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Committed KR identity sources by build slot (``eodhd``, ``kind``, ``dart``); ``us``
+    holds the US symbol lists (``us_symbols.list_sources``), which share the EODHD prefix.
 
     The second mapping lists the ``kind-listings`` sources skipped because their table
     lacks a column ``kind.listings@1`` reads (``kr_identity.KIND_REQUIRED``): the
@@ -77,7 +80,6 @@ def _sources(workspace: Workspace) -> tuple[dict[str, list[str]], dict[str, list
     """
     found: dict[str, list[str]] = {"eodhd": [], "kind": [], "dart": []}
     skipped: dict[str, list[str]] = {"kind": []}
-    us = us_symbols.list_sources(workspace)
     found["eodhd"] = sorted(
         {
             table.source_id
@@ -161,10 +163,14 @@ def _laps(steps: dict[str, float]) -> Callable[[str], None]:
 
 
 def _advance_us(
-    workspace: Workspace, *, apply: bool, since: int | None, lap: Callable[[str], None]
+    workspace: Workspace,
+    lists: Mapping[str, int],
+    *,
+    apply: bool,
+    since: int | None,
+    lap: Callable[[str], None],
 ) -> tuple[dict[str, object], bool]:
-    """Register the per-day US symbol claims of lists linked after ``since``."""
-    lists = us_symbols.list_sources(workspace)
+    """Register the per-day US symbol claims of ``lists`` linked after ``since``."""
     fresh = {item: at for item, at in lists.items() if since is None or at > since}
     lap("us_sources")
     if not fresh:
@@ -178,10 +184,10 @@ def _advance_us(
         report["registry"] = "no_new_claims"
         return report, False
     raw = canonical_json_bytes(built.document())
-    document = identity.decode_registry(raw, expected_file_sha256=hashlib.sha256(raw).hexdigest())
+    digest = hashlib.sha256(raw).hexdigest()
+    document = identity.decode_registry(raw, expected_file_sha256=digest)
     result = identity.register_identities(workspace.state, document, apply=apply)
-    report["registry"] = {"document_sha256": hashlib.sha256(raw).hexdigest(),
-                          "registration": result}  # fmt: skip
+    report["registry"] = {"document_sha256": digest, "registration": result}
     lap("us_register")
     added = result.get("new")
     return report, apply and isinstance(added, dict) and any(added.values())
@@ -194,7 +200,8 @@ def advance(workspace: Workspace, *, apply: bool, now_us: int) -> dict[str, obje
     lap = _laps(steps)
     newest = _newest_snapshot(workspace)
     linked = _linked(workspace)
-    sources, skipped = _sources(workspace)
+    us_lists = us_symbols.list_sources(workspace)
+    sources, skipped = _sources(workspace, us_lists)
     report["skipped_sources"] = skipped
     since = None if newest is None else newest[1]
     fresh = {
@@ -219,12 +226,14 @@ def advance(workspace: Workspace, *, apply: bool, now_us: int) -> dict[str, obje
             workspace, eodhd=inputs["eodhd"], kind=inputs["kind"], dart=inputs["dart"]
         )
         raw = built.raw()
-        document = identity.decode_registry(raw, expected_file_sha256=built.sha256())
+        digest = hashlib.sha256(raw).hexdigest()
+        document = identity.decode_registry(raw, expected_file_sha256=digest)
+        counts = built.summary()
         summary = {
             "inputs": {slot: len(items) for slot, items in inputs.items()},
-            "document_sha256": built.sha256(),
-            **{key: built.report()[key] for key in ("issuers", "instruments", "assertions",
-                                                    "unresolved_count", "withdrawn_count")},
+            "document_sha256": digest,
+            **{key: counts[key] for key in ("issuers", "instruments", "assertions",
+                                            "unresolved_count", "withdrawn_count")},
         }  # fmt: skip
         lap("kr_build")
         result = identity.register_identities(workspace.state, document, apply=apply)
@@ -232,7 +241,7 @@ def advance(workspace: Workspace, *, apply: bool, now_us: int) -> dict[str, obje
         added = result.get("new")
         registered = apply and isinstance(added, dict) and any(added.values())
         lap("kr_register")
-    us, us_registered = _advance_us(workspace, apply=apply, since=since, lap=lap)
+    us, us_registered = _advance_us(workspace, us_lists, apply=apply, since=since, lap=lap)
     report["us_symbols"] = us
     registered = registered or us_registered
     current = snapshot_id(workspace)

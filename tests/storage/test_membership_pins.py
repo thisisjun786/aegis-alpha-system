@@ -501,26 +501,15 @@ def test_failure_after_insert_rolls_back_every_declaration(
         workspace.state.execute("BEGIN")
         workspace.state.execute("INSERT INTO issuers VALUES ('prior','caller work')")
     before = state_image(workspace)
-    original = membership_pins.read_membership_pins
+    original = membership_pins._stored  # noqa: SLF001 -- the read-back after the inserts
 
     def fail_after_verification(
-        connection: sqlite3.Connection,
-        identity_pin: IdentityPin | None,
-        universe_pin: UniversePin | None,
-        *,
-        max_materialization_bytes: int,
+        connection: sqlite3.Connection, pin: IdentityPin | UniversePin
     ) -> Never:
-        result = original(
-            connection,
-            identity_pin,
-            universe_pin,
-            max_materialization_bytes=max_materialization_bytes,
-        )
-        assert result.identity is not None
-        assert result.identity.canonical_bytes == I1
+        assert original(connection, pin) == I1
         raise ValueError("forced final verification failure")
 
-    monkeypatch.setattr(membership_pins, "read_membership_pins", fail_after_verification)
+    monkeypatch.setattr(membership_pins, "_stored", fail_after_verification)
     with pytest.raises(ValueError, match="forced"):
         register(workspace, I1)
     assert state_image(workspace) == before
@@ -1222,7 +1211,7 @@ def _forge(
             if identity
             else UniversePin("u", cast("str", body[key]), digest)
         )
-        membership_pins._registered(workspace.state, canonical, raw.encode(), pin, 1)  # noqa: SLF001 -- hand-made store
+        membership_pins._registered(workspace.state, canonical, pin, 1)  # noqa: SLF001 -- hand-made store
         pins.append(pin)
     unhashed = IdentityPin("f", "0" * 64) if identity else UniversePin("u", "f", "0" * 64)
     digest = hashlib.sha256(membership_pins._manifest_bytes(unhashed, pins)).hexdigest()  # noqa: SLF001 -- hand-made store

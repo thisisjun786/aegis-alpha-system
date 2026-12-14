@@ -30,7 +30,7 @@ from aegis_alpha.storage.membership_pins import (
     MembershipPlan,
     membership_parts,
     plan_membership_manifest,
-    register_identity_manifest,
+    register_identity_plan,
 )
 from aegis_alpha.storage.state import atomic
 
@@ -479,10 +479,10 @@ def _plan_overlaps(plan: RegistrationPlan, graph: _Assertions, incoming: Sequenc
             *rows,
             *(row for row in graph.registered_with_key(key) if row["assertion_id"] not in new),
         ]
-        for index, left in enumerate(members):
+        # ``rows`` lead ``members``, so pairing each with what follows never visits a pair
+        # of two registered rows.
+        for index, left in enumerate(rows):
             for right in members[index + 1 :]:
-                if left["assertion_id"] not in new and right["assertion_id"] not in new:
-                    continue
                 ids = (cast("str", left["assertion_id"]), cast("str", right["assertion_id"]))
                 if ids[0] in graph.ancestors(ids[1]) or ids[1] in graph.ancestors(ids[0]):
                     continue
@@ -777,9 +777,7 @@ def snapshot_identities(
     plan = plan_membership_manifest(document, identity=True)
     if not apply:
         return {"mode": "plan", **_plan_report(plan)}
-    pin = register_identity_manifest(connection, document, created_at_us=created_at_us)
-    if pin != plan.pin:
-        raise ValueError("identity snapshot changed while it was being registered")
+    register_identity_plan(connection, plan, created_at_us=created_at_us)
     return {"mode": "apply", **_plan_report(plan)}
 
 

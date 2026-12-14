@@ -848,6 +848,11 @@ class KrRegistry:
         }
 
     def report(self, *, sample: int | None = 100) -> dict[str, object]:
+        return {"sha256": self.sha256(), **self.summary(sample=sample)}
+
+    def summary(self, *, sample: int | None = 100) -> dict[str, object]:
+        """``report`` without the document's ``sha256``, so it serializes nothing."""
+
         def cut(values: list[str]) -> list[str]:
             return values if sample is None else values[:sample]
 
@@ -856,7 +861,6 @@ class KrRegistry:
         for row in assertions:
             kinds[f"{row['provider']}/{row['namespace']}"] += 1
         return {
-            "sha256": self.sha256(),
             "issuers": len(cast("list[object]", self.document["issuers"])),
             "instruments": len(cast("list[object]", self.document["instruments"])),
             "assertions": dict(sorted(kinds.items())),
