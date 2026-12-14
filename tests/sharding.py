@@ -92,12 +92,19 @@ def write_seconds(path: Path, seconds: Mapping[str, float]) -> None:
 
 
 def merge(paths: Iterable[Path]) -> dict[str, float]:
-    """Join per-shard duration tables, taking the median of a file measured by several runs."""
-    measured: defaultdict[str, list[float]] = defaultdict(list)
+    """Join per-shard duration tables, taking the median of a file measured by several runs.
+
+    A shard that ran one file gave it the whole runner, while every other file shared its
+    runner with the shard's other workers; such a measurement counts only for a file no
+    shared run measured.
+    """
+    shared: defaultdict[str, list[float]] = defaultdict(list)
+    alone: defaultdict[str, list[float]] = defaultdict(list)
     for path in paths:
-        for name, seconds in read_seconds(path).items():
-            measured[name].append(seconds)
-    return {name: median(seconds) for name, seconds in measured.items()}
+        table = read_seconds(path)
+        for name, seconds in table.items():
+            (alone if len(table) == 1 else shared)[name].append(seconds)
+    return {name: median(shared.get(name) or alone[name]) for name in shared.keys() | alone.keys()}
 
 
 def estimates(counts: Mapping[str, int], weights: Mapping[str, int]) -> dict[str, int]:
@@ -136,6 +143,9 @@ def partition(
 
     A file is indivisible, and files sharing a serial group form one unit. Overlapping
     groups are joined so even a file with both grouped and ungrouped tests stays whole.
+    No shard can finish before the longest unit or the average load, so below that bound a
+    unit goes to the least-loaded shard: the shard holding the longest unit still fills
+    its other workers, and no file runs alone on a runner it would not need alone.
     The estimate is a lower bound, not a promise of scheduler or runner throughput.
     """
     if count < 1:
@@ -153,12 +163,14 @@ def partition(
     shards: list[list[str]] = [[] for _ in range(count)]
     loads = [0] * count
     longest = [0] * count
+    # Estimated wall time times workers, which no partition can bring below.
+    bound = max(-(-sum(unit_cost.values()) // count), workers * max(unit_cost.values(), default=0))
     for unit in sorted(unit_cost, key=lambda unit: (-unit_cost[unit], unit)):
         duration = unit_cost[unit]
         target = min(
             range(count),
             key=lambda shard: (
-                max(loads[shard] + duration, workers * max(longest[shard], duration)),
+                max(bound, loads[shard] + duration, workers * max(longest[shard], duration)),
                 loads[shard],
                 shard,
             ),
