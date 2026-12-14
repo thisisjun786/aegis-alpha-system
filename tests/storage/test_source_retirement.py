@@ -41,6 +41,7 @@ from tests.storage.promotion_support import (
     spec as promotion_spec,
 )
 from tests.storage.retirement_support import (
+    COLUMNS,
     ROWS,
     SEEN,
     commit,
@@ -794,3 +795,20 @@ def test_records_recovery_cannot_read_are_never_prepared(
             "SELECT count(*) FROM storage_operations WHERE kind='source-retire'"
         ).fetchone()
         assert tuple(row) == (0,)
+
+
+def test_a_group_retired_under_another_proof_is_refused(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with open_workspace(home, writable=True, strategy_write=True) as workspace:
+        export = commit(workspace, "export")
+        copy = commit(workspace, "copy", ROWS[::-1], path="normalized")
+    backup(home, tmp_path / "backup")
+    other_device(monkeypatch, tmp_path / "backup")
+    with open_workspace(home, writable=True, strategy_write=True) as workspace:
+        retire_sources(
+            workspace, spec(group([copy], [export])), backup_root=tmp_path / "backup", apply=True
+        )
+        fewer = spec(group([copy], [export], columns=COLUMNS[:5], uncompared=["ok", "path"]))
+        planned = retire_sources(workspace, fewer, backup_root=tmp_path / "backup", apply=False)
+        assert _group_status(planned) == [("refused", ["retired_under_another_equivalence"])]

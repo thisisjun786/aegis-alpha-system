@@ -2754,6 +2754,7 @@ state v3는 테이블을 바꾸지 않는다. 두 저장소가 언제나 같은 
 
 이미 은퇴한 원천의 동치 원천이었던 원천은 은퇴하지 않는다. 은퇴의 증명이 가리키는 원천이 사라지지
 않게 하기 위해서다. 같은 group을 다시 요청하면 `already_retired`로 보고하고 아무것도 쓰지 않는다.
+은퇴한 원천을 다른 `equivalence_spec`으로 요청한 group은 `retired_under_another_equivalence`로 거부한다.
 
 `--plan`은 설치본을 읽기 전용으로 열고 group별 상태(`retire`·`refused`·`already_retired`), 이유, 증명 범위
 (`compared`: 모든 열이면 `all_columns`, `uncompared`가 있으면 `partial_columns`)와 `uncompared_columns`, 양쪽 행
@@ -3533,3 +3534,4 @@ checksum은 테스트에 기록된 값으로 고정된다.
 | DV-650 | `failed` KIND 목록(403·400·404, 상장법인목록 표가 아닌 답)은 KIND를 `stopped_providers`에 넣고 유지보수 종료 코드 1을 낸다 | `tests/application/test_maintain.py::test_a_failed_kind_answer_is_counted_and_stops_kind` | 구현 |
 | DV-651 | Qveris 보고의 `warnings.by_dataset`은 `market:dataset`마다 최상위와 같은 모양(`asks`, `decisions`, `held_rows`, `unjudged`, `by_reason`)으로 경고 묻기를 세고, 최상위 값은 그대로다 | `tests/application/test_maintain_qveris.py::test_warnings_are_counted_per_dataset_and_their_totals_are_unchanged` | 구현 |
 | DV-652 | 읽는 route가 없는 US 분할·배당 보류 테이블과 FX 보류 테이블은 승격되지 않고 `unmapped`에 dataset별 테이블 수로 남으며, KR 보류 route가 읽는 KR 테이블은 세지 않는다 | `tests/storage/test_qveris_actions.py::test_held_us_action_and_fx_tables_no_route_reads_are_reported_unmapped` | 구현 |
+| DV-653 | 모든 원천이 다른 `equivalence_spec`으로 은퇴한 group은 계획을 멈추지 않고 `retired_under_another_equivalence`로 거부된다 | `tests/storage/test_source_retirement.py::test_a_group_retired_under_another_proof_is_refused` | 구현 |

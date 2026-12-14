@@ -801,9 +801,10 @@ def plan_retirement(  # noqa: C901, PLR0912, PLR0915 -- one ordered proof per gr
         ):
             entry.reasons.append(lacking)
     for result in groups:
-        if result.already_retired:
-            continue
         group = result.group
+        # A retired group was settled above, under its own proof or another one.
+        if all(source in retired for source in group.retire.sources):
+            continue
         for source in group.retire.sources:
             for reason in sources[source].reasons:
                 if reason not in result.reasons:
