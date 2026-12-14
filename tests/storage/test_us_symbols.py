@@ -361,8 +361,9 @@ def test_every_unresolved_day_has_a_symbol_class_and_a_disposition() -> None:
         "list_symbol_moved": {"common_stock": 1},
     }
     assert report["unresolved_dispositions"] == {
+        "needs_isin_assertion": {"list_isin_unregistered": 1},
+        "no_isin_source": {"list_isin_missing": 1},
         "out_of_scope": {"list_isin_missing": 1, "list_isin_unregistered": 1},
-        "register": {"list_isin_missing": 1, "list_isin_unregistered": 1},
         "unresolved": {"list_isin_invalid": 1, "list_isin_repeated": 2,
                        "list_not_bracketed": 1, "list_symbol_moved": 1},
     }  # fmt: skip
@@ -395,12 +396,12 @@ def test_a_list_type_label_names_a_symbol_class(
 
 
 @pytest.mark.parametrize(
-    ("reason", "kind", "names", "held", "expected"),
+    ("reason", "kind", "names", "norgate", "expected"),
     [
-        ("list_isin_missing", "common_stock", False, True, "register"),
-        ("list_isin_missing", "common_stock", False, False, "unresolved"),
+        ("list_isin_missing", "common_stock", False, True, "no_isin_source"),
+        ("list_isin_missing", "common_stock", False, False, "no_isin_source"),
         ("list_isin_missing", "warrant", False, True, "out_of_scope"),
-        ("list_isin_unregistered", "etf", False, True, "register"),
+        ("list_isin_unregistered", "etf", False, True, "needs_isin_assertion"),
         ("list_isin_unregistered", "etf", False, False, "unresolved"),
         ("list_isin_unregistered", "unit", False, False, "out_of_scope"),
         ("list_isin_invalid", "common_stock", False, True, "unresolved"),
@@ -413,9 +414,28 @@ def test_a_list_type_label_names_a_symbol_class(
     ],
 )
 def test_each_reason_has_one_disposition(
-    reason: str, kind: str, *, names: bool, held: bool, expected: str
+    reason: str, kind: str, *, names: bool, norgate: bool, expected: str
 ) -> None:
-    assert disposition(reason, kind, names_instrument=names, held_before=held) == expected
+    assert disposition(reason, kind, names_instrument=names, norgate_holder=norgate) == expected
+
+
+def test_a_norgate_held_symbol_on_a_later_list_waits_for_an_isin_not_for_registration() -> None:
+    # Norgate's claims end after 2026-09-08 and the first list covers 2026-11-13. AAA's
+    # Norgate holder has no registered ISIN, so the list's unregistered ISIN can neither join
+    # it (no claim covers the day) nor mint beside it; BBB's row carries no ISIN at all.
+    norgate_end, listed = date(2026, 9, 8), date(2026, 11, 13)
+    held = [_base("AAA.US", IA, norgate_end), _base("BBB.US", IB, norgate_end)]
+    lists = [_list(_evening(listed), [_row("AAA", isin("000000055", "US")), _row("BBB", None)])]
+    built = build_symbol_claims(lists, _registry(*held, owners={}))
+    report = built.report()
+    assert (built.assertions, report["registered_instruments"], report["attached_isins"]) == (
+        [], 0, 0)  # fmt: skip
+    assert report["unresolved"] == {"list_isin_missing": ["BBB.US"],
+                                    "list_isin_unregistered": ["AAA.US"]}  # fmt: skip
+    assert report["unresolved_dispositions"] == {
+        "needs_isin_assertion": {"list_isin_unregistered": 1},
+        "no_isin_source": {"list_isin_missing": 1},
+    }
 
 
 @pytest.mark.parametrize(
@@ -515,14 +535,16 @@ def _import_list(ws: Workspace, day: date, rows: list[dict[str, object]]) -> str
     return unit.content.source_id
 
 
-def _breakdown(unresolved: dict[str, tuple[str, int]], *, resolved: int = 0) -> dict[str, object]:
-    """The standing breakdown of rows that stay ``unresolved`` (reason: (class, rows))."""
+def _breakdown(
+    unresolved: dict[str, tuple[str, int]], *, resolved: int = 0, handled: str = "unresolved"
+) -> dict[str, object]:
+    """The standing breakdown of rows of one disposition (reason: (class, rows))."""
     reasons = {reason: rows for reason, (_, rows) in unresolved.items()}
     return {
         "rows_by_reason": dict(sorted({**reasons, **({"resolved": resolved} if resolved
                                                      else {})}.items())),
         "rows_by_class": {reason: {kind: rows} for reason, (kind, rows) in unresolved.items()},
-        "rows_by_disposition": {"unresolved": sum(reasons.values())},
+        "rows_by_disposition": {handled: sum(reasons.values())},
     }  # fmt: skip
 
 
@@ -583,7 +605,8 @@ def test_list_claims_reach_a_new_snapshot_and_promote_the_rows_they_waited_for(
     assert standing_unresolved(ws)["prices.us.eodhd"] == {
         "sources": 1, "rows": 2, "rows_unavailable": 0, "unresolved_tokens": 1,
         "unpublished_sources": 0, "oldest_date": WED.isoformat(),
-        **_breakdown({"list_isin_missing": ("common_stock", 1)}, resolved=1)}  # fmt: skip
+        **_breakdown({"list_isin_missing": ("common_stock", 1)}, resolved=1,
+                     handled="no_isin_source")}  # fmt: skip
 
     # Thursday's claim starts within Wednesday's latest possible instants (14 hours past the
     # UTC day), so Wednesday's waiting source is planned once more; Friday's claim is not.
@@ -664,6 +687,36 @@ def test_the_standing_summary_counts_waiting_us_rows_by_reason_class_and_disposi
     }
 
 
+def test_an_unobserved_waiting_row_takes_the_class_of_the_nearest_list_naming_its_symbol(
+    ws: Workspace,
+) -> None:
+    first = _bars(ws, TUE, "AAA.US")
+    cutover = _register_base(ws, first["source_id"])
+    template = spec([first], cutover, dataset="prices.us.eodhd", decimals=FLOATS,
+                    rules={"available_at_us": DAY_RULE, "revision_known_at_us": DAY_RULE},
+                    partition={"from": TUE.isoformat(), "to": WED.isoformat()},
+                    mapper={"name": "eodhd.bars@1", "args": {"timezone": NEW_YORK}})  # fmt: skip
+    assert promote(ws, *template, apply=True)["published"] is True
+    _bars(ws, WED, "WRT.US", "TIE.US", "MIX.US", "GONE.US")
+    promote_datasets(ws, apply=True, now_us=10, routes=[ROUTE], identity=cutover)
+    # No list covers Wednesday. WRT is a warrant the day before and common stock two days
+    # after; TIE is a preferred share the day before and a unit the day after (a tie: the
+    # earlier list wins); MIX is listed twice under two types; no list names GONE.
+    _import_list(ws, TUE, [_kind("WRT", None, "Warrant"), _kind("TIE", None, "Preferred Stock")])
+    _import_list(ws, THU, [_kind("TIE", None, "Unit"), _kind("MIX", None, "ETF"),
+                           _kind("MIX", None, "Common Stock")])  # fmt: skip
+    _import_list(ws, FRI, [_kind("WRT", None, "Common Stock")])
+    kinds = {"warrant": 1, "preferred": 1, "mixed": 1, "unknown": 1}
+    assert standing_unresolved(ws)["prices.us.eodhd"] == {
+        "sources": 1, "rows": 4, "rows_unavailable": 0, "unresolved_tokens": 4,
+        "unpublished_sources": 1, "oldest_date": WED.isoformat(),
+        "rows_by_reason": {"list_not_observed": 4},
+        "rows_by_class": {"list_not_observed": dict(sorted(kinds.items()))},
+        # The class only reports: the rows' disposition is still judged from Wednesday.
+        "rows_by_disposition": {"unresolved": 4},
+    }  # fmt: skip
+
+
 def _counts(ws: Workspace) -> tuple[int, int]:
     assertions = ws.state.execute("SELECT count(*) FROM identity_assertions").fetchone()[0]
     snapshots = ws.state.execute("SELECT count(*) FROM identity_snapshots").fetchone()[0]
@@ -727,11 +780,12 @@ def test_a_bridge_promotes_every_held_session_once_and_a_later_day_replans_nothi
     ).fetchall()
     assert rows == [(TUE,), (WED,), (THU,), (FRI,), (MON,)]
     # The partly resolved source published AAA and still counts NEW.
-    # No list covers Wednesday: NEW's row there was never observed.
+    # No list covers Wednesday: NEW's row there was never observed, and the nearest list
+    # naming NEW (09-18) gives its class.
     assert standing_unresolved(ws) == {"prices.us.eodhd": {
         "sources": 1, "rows": 2, "rows_unavailable": 0, "unresolved_tokens": 1,
         "unpublished_sources": 0, "oldest_date": WED.isoformat(),
-        **_breakdown({"list_not_observed": ("unknown", 1)}, resolved=1)}}  # fmt: skip
+        **_breakdown({"list_not_observed": ("common_stock", 1)}, resolved=1)}}  # fmt: skip
 
     # Tuesday's one-day claim re-plans none of the finished or waiting sources.
     _import_list(ws, monday + timedelta(days=1), [_row("AAA", ISIN_A)])

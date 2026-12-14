@@ -121,8 +121,8 @@ def test_a_new_listing_is_registered_on_its_isin_and_a_row_without_one_stays_unr
     assert report["unresolved"] == {"list_isin_missing": ["NOI.US"],
                                     "list_isin_unregistered": ["WRT.US"]}  # fmt: skip
     assert report["unresolved_dispositions"] == {
+        "no_isin_source": {"list_isin_missing": 2},
         "out_of_scope": {"list_isin_unregistered": 1},
-        "unresolved": {"list_isin_missing": 2},
     }
 
 
@@ -133,7 +133,9 @@ def test_a_new_isin_is_not_registered_over_a_symbol_whose_holder_has_no_isin() -
                 listed=False)  # fmt: skip
     built = build_symbol_claims([_list(WED, [_row("AAA", X)])], Registry((held,), {}, {IA: A}))
     assert (built.assertions, built.report()["registered_instruments"]) == ([], 0)
-    assert built.report()["unresolved_dispositions"] == {"register": {"list_isin_unregistered": 1}}
+    assert built.report()["unresolved_dispositions"] == {
+        "needs_isin_assertion": {"list_isin_unregistered": 1}
+    }
 
 
 def test_an_isin_registered_later_in_the_build_withdraws_a_bridge_it_contradicts() -> None:
