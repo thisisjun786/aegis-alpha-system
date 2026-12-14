@@ -484,6 +484,9 @@ def test_budget_expiry_stops_the_whole_process_group(
     started = time.monotonic()
     max_stop_seconds = 8  # one-second budget, two-second grace, plus launch margin
     try:
+        # The grandchild inherits the captured output, so run() returns only after every
+        # member of the group has exited (an unreaped zombie holds no descriptors) and
+        # raises TimeoutExpired if one survives.
         result = harness.run(
             'source "$FAKE_ROOT/scripts/verify-lib.sh"; '
             '(verify_timeout 2 1 "$FAKE_PYTHON" "$FAKE_ROOT/overrun.py")',
@@ -491,16 +494,7 @@ def test_budget_expiry_stops_the_whole_process_group(
         )
         assert result.returncode == expected, result.stderr
         assert time.monotonic() - started < max_stop_seconds
-        grandchild = int(pidfile.read_text())
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline:
-            try:
-                os.kill(grandchild, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.05)
-        with pytest.raises(ProcessLookupError):
-            os.kill(grandchild, 0)
+        assert pidfile.is_file()
     finally:
         if pidfile.exists():
             with suppress(ProcessLookupError):
