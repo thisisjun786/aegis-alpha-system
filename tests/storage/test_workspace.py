@@ -4,11 +4,13 @@ import json
 import os
 import shutil
 from collections.abc import Callable
+from fractions import Fraction
 from pathlib import Path
 
 import duckdb
 import pytest
 
+from aegis_alpha.compute_resources import ComputeBudget
 from aegis_alpha.storage.locks import file_lock
 from aegis_alpha.storage.paths import load_paths, resolve_home
 from aegis_alpha.storage.sqlite import connect
@@ -345,3 +347,155 @@ def test_same_file_maintenance_reopens_after_copy_error_with_resources(tmp_path:
         )
         assert backup_workspace(workspace, tmp_path / "backup")["backed_up"] is True
         assert os.path.samestat(admitted, workspace.paths.market.stat())
+
+
+_SETTINGS = (
+    "SELECT current_setting('threads'), "
+    "parse_formatted_bytes(current_setting('memory_limit')), "
+    "current_setting('enable_external_access')"
+)
+
+
+def test_read_only_market_reopens_the_same_file_within_the_budget(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    initialize(home)
+    budget = ComputeBudget(Fraction(1), 128 * 1024 * 1024)
+    with open_workspace(home) as workspace:
+        original = workspace.market
+        admitted = workspace.paths.market.stat()
+        info = original.execute("SELECT * FROM store_info").fetchall()
+        workspace.reopen_read_only_market(budget)
+        assert workspace.market is not original
+        with pytest.raises(duckdb.ConnectionException):
+            original.execute("SELECT 1")
+        assert os.path.samestat(admitted, workspace.paths.market.stat())
+        assert workspace.market.execute("SELECT * FROM store_info").fetchall() == info
+        settings = workspace.market.execute(_SETTINGS).fetchone()
+        assert settings is not None
+        assert settings[0] <= budget.duckdb_threads
+        assert settings[1] <= budget.duckdb_memory_limit_bytes
+        assert settings[2] is False
+        with pytest.raises(duckdb.InvalidInputException, match="read-only"):
+            workspace.market.execute("UPDATE store_info SET store_id='x'")
+
+
+def test_a_writable_market_is_never_reopened(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    initialize(home)
+    with open_workspace(home, writable=True) as workspace:
+        original = workspace.market
+        with pytest.raises(ValueError, match="only a read-only market handle"):
+            workspace.reopen_read_only_market()
+        assert workspace.market is original
+        assert original.execute("SELECT count(*) FROM store_info").fetchone() == (1,)
+
+
+@pytest.mark.parametrize("boundary", ["before_close", "at_reopen"])
+def test_read_only_reopen_refuses_a_replaced_market_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    from aegis_alpha.storage import workspace as owner  # noqa: PLC0415
+
+    home, incoming = tmp_path / "home", tmp_path / "incoming.duckdb"
+    initialize(home)
+    path = home / "market.duckdb"
+    shutil.copyfile(path, incoming)
+    incoming.chmod(0o600)
+    payload, foreign = incoming.read_bytes(), incoming.stat()
+    connect_market = owner.market_connect
+    opened: list[duckdb.DuckDBPyConnection] = []
+
+    def replace_and_connect(
+        path: Path, *, read_only: bool = False, resources: dict[str, object] | None = None
+    ) -> duckdb.DuckDBPyConnection:
+        incoming.replace(path)
+        connection = connect_market(path, read_only=read_only, resources=resources)
+        opened.append(connection)
+        return connection
+
+    with open_workspace(home) as workspace:
+        original = workspace.market
+        if boundary == "before_close":
+            incoming.replace(path)
+        else:
+            monkeypatch.setattr(owner, "market_connect", replace_and_connect)
+        with pytest.raises(ValueError, match="market file changed"):
+            workspace.reopen_read_only_market()
+        assert workspace.market is original
+        if boundary == "before_close":
+            # Refused before the close, so the admitted handle still serves.
+            assert original.execute("SELECT count(*) FROM store_info").fetchone() == (1,)
+        else:
+            # The replacement was opened, checked, refused and closed again.
+            assert len(opened) == 1
+            with pytest.raises(duckdb.ConnectionException):
+                opened[0].execute("SELECT 1")
+    assert os.path.samestat(foreign, path.stat())
+    assert path.read_bytes() == payload
+
+
+def test_read_only_reopen_refuses_a_changed_store_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aegis_alpha.storage import workspace as owner  # noqa: PLC0415
+
+    home, tampered = tmp_path / "home", tmp_path / "tampered.duckdb"
+    initialize(home)
+    path = home / "market.duckdb"
+    shutil.copyfile(path, tampered)
+    tampered.chmod(0o600)
+    with duckdb.connect(str(tampered)) as connection:
+        connection.execute("UPDATE store_info SET store_id='foreign'")
+    connect_market = owner.market_connect
+
+    def other_store(
+        path: Path, *, read_only: bool = False, resources: dict[str, object] | None = None
+    ) -> duckdb.DuckDBPyConnection:
+        del path
+        return connect_market(tampered, read_only=read_only, resources=resources)
+
+    def rewrite_in_place(
+        path: Path, *, read_only: bool = False, resources: dict[str, object] | None = None
+    ) -> duckdb.DuckDBPyConnection:
+        # The admitted inode, its store identity rewritten while no handle held it.
+        with duckdb.connect(str(path)) as connection:
+            connection.execute("UPDATE store_info SET store_id='foreign'")
+        return connect_market(path, read_only=read_only, resources=resources)
+
+    for opener, message in (
+        (other_store, "market identity changed"),
+        (rewrite_in_place, "market file changed"),
+    ):
+        with open_workspace(home) as workspace, monkeypatch.context() as patch:
+            patch.setattr(owner, "market_connect", opener)
+            with pytest.raises(ValueError, match=message):
+                workspace.reopen_read_only_market()
+    with pytest.raises(ValueError, match="store identity/schema mismatch"), open_workspace(home):
+        pytest.fail("rewritten store admitted")
+
+
+def test_read_only_reopen_starts_at_the_closed_handles_limits(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    initialize(home)
+    with open_workspace(home) as workspace:
+        workspace.market.execute("SET threads = 1")
+        workspace.market.execute("SET memory_limit = '64MB'")
+        workspace.reopen_read_only_market()
+        settings = workspace.market.execute(_SETTINGS).fetchone()
+        assert settings is not None
+        assert settings[0] == 1
+        assert settings[1] <= 64 * 1024 * 1024
+
+
+def test_read_only_reopen_compares_the_file_with_its_admission(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    initialize(home)
+    with open_workspace(home) as workspace:
+        original = workspace.market
+        admitted = workspace.paths.market.stat()
+        # Same inode, same store; only its times moved after admission.
+        os.utime(workspace.paths.market, ns=(admitted.st_atime_ns, admitted.st_mtime_ns + 1))
+        with pytest.raises(ValueError, match="market file changed"):
+            workspace.reopen_read_only_market()
+        assert workspace.market is original
+        assert original.execute("SELECT count(*) FROM store_info").fetchone() == (1,)

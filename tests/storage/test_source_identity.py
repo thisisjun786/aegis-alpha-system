@@ -469,6 +469,81 @@ def test_content_source_requires_its_id_document_in_raw(
         assert link_source(workspace, unlinked.source_id) == "unbacked"
 
 
+def test_a_scoped_verify_rehashes_its_own_id_documents_and_checks_every_link(
+    home: Path,
+) -> None:
+    with open_workspace(home, writable=True, strategy_write=True) as workspace:
+        old = SourceContent("synthetic", "daily-bars", 1, (_retain(workspace, b"old"),))
+        new = SourceContent("synthetic", "daily-bars", 1, (_retain(workspace, b"new"),))
+        source_library.import_content_arrow(workspace, old, "bars", _bars(("A", 1.0)))
+        source_library.import_content_arrow(workspace, new, "bars", _bars(("B", 2.0)))
+        scope = frozenset({new.source_id})
+        document = workspace.paths.raw / old.sha256[:2] / old.sha256
+        original = document.read_bytes()
+        document.write_bytes(bytes(byte ^ 1 for byte in original))
+        # The scope proved the old source; only a check of that source rehashes it.
+        report = source_library.verify_sources(workspace, only=scope)
+        assert report == {"sources": 2, "tables": 2, "rows": 2, "linked": 2}
+        for only in (None, frozenset({old.source_id})):
+            with pytest.raises(ValueError, match="ID document"):
+                source_library.verify_sources(workspace, only=only)
+        # A missing or resized document is refused in any scope.
+        for damaged in (b"", original + b"!"):
+            document.write_bytes(damaged)
+            with pytest.raises(ValueError, match="ID document"):
+                source_library.verify_sources(workspace, only=scope)
+        document.unlink()
+        with pytest.raises(ValueError, match="ID document"):
+            source_library.verify_sources(workspace, only=scope)
+        put_raw(workspace.paths.raw, original)
+        assert source_library.verify_sources(workspace, only=scope) == report
+        # Every link row is still compared with its commit, in the scope or not.
+        extra = SourceFile(hashlib.sha256(b"extra").hexdigest(), 5)
+        workspace.state.execute(
+            "INSERT INTO source_files(snapshot_id,relative_path,byte_hash,size_bytes) "
+            "VALUES (?,?,?,?)",
+            ("sl:" + old.source_id, extra.relative_path, extra.sha256, extra.size_bytes),
+        )
+        workspace.state.commit()
+        with pytest.raises(ValueError, match="conflicts with its commit"):
+            source_library.verify_sources(workspace, only=scope)
+
+
+def test_a_source_id_committed_in_two_stores_is_refused(home: Path) -> None:
+    with open_workspace(home, writable=True, strategy_write=True) as workspace:
+        content = SourceContent("synthetic", "daily-bars", 1, (_retain(workspace, b"one"),))
+        source_library.import_content_arrow(workspace, content, "bars", _bars(("A", 1.0)))
+        row = workspace.market.execute(
+            "SELECT * FROM source_library_commits WHERE source_id=?", [content.source_id]
+        ).fetchone()
+        assert row is not None
+        workspace.state.execute("INSERT INTO source_library_commits VALUES (?,?,?,?,?,?)", row)
+        workspace.state.commit()
+        # The copy's tables are not in its own store, which the default check reports.
+        with pytest.raises(ValueError, match="table/column mismatch"):
+            source_library.verify_sources(workspace)
+        with pytest.raises(ValueError, match="more than one store"):
+            source_library.verify_sources(workspace, deep=True)
+        with pytest.raises(ValueError, match="more than one store"):
+            source_library.verify_sources(workspace, only=frozenset())
+
+
+def test_a_manifest_stored_as_a_blob_is_refused(home: Path) -> None:
+    with open_workspace(home, writable=True, strategy_write=True) as workspace:
+        source_library.import_arrow(workspace, "synthetic-x", "1" * 64, "bars", _bars(("A", 1.0)))
+        row = workspace.market.execute(
+            "SELECT * FROM source_library_commits WHERE source_id='synthetic-x'"
+        ).fetchone()
+        assert row is not None
+        workspace.market.execute("DELETE FROM source_library_commits")
+        workspace.state.execute(
+            "INSERT INTO source_library_commits VALUES (?,?,?,?,?,CAST(? AS BLOB))", row
+        )
+        workspace.state.commit()
+        with pytest.raises(ValueError, match="Expecting value"):
+            source_library.verify_sources(workspace)
+
+
 def test_recover_source_records_the_link(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     payload = b"pinned"
     digest = hashlib.sha256(payload).hexdigest()

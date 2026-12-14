@@ -864,7 +864,8 @@ def _ingest(
     """A mapped row's ingestion: its own time, else its source's ``sl:`` link.
 
     A mapper that derives a row from another source row (Norgate's ex-date from the next
-    session, which may sit in a later part) names it in ``_aas_also_pin`` and
+    session, or a capital step from the earlier factor row, either of which may sit in
+    another part) names it in ``_aas_also_pin`` and
     ``_aas_also_row_hash``. The row is ingested once both sources are linked, at the later
     link, and the second source's ``sl:`` link and row hash are its ``evidence_source``
     flag under the mapper's ``name@major``, so lineage names both.
@@ -2397,43 +2398,46 @@ def verify_promotion(
     rehashes every delta.
     """
     budget = budget or _DEFAULT_BUDGET
-    chain = generation_chain(workspace.market, generation_id)
-    for marker in chain:
-        operation = get_operation(workspace.state, str(marker["operation_id"]))
-        if (
-            operation is None
-            or operation["kind"] != OPERATION_KIND
-            or operation["phase"] != "COMPLETED"
-            or operation["request_hash"] != marker["request_hash"]
-            or operation["target_id"] != marker["generation_id"]
-            or operation["expected_parent"] != marker["parent_id"]
-        ):
-            raise ValueError("promoted generation has no matching completed intent")
-        spec, manifest = _evidence(workspace, operation)
-        _manifest_matches(marker, manifest)
-        catalog = workspace.state.execute(
-            "SELECT 1 FROM dataset_versions WHERE status='committed' AND dataset_id=? AND "
-            "version=? AND generation_id=? AND chain_hash=? AND manifest_hash=? AND row_count=? "
-            "AND parent_generation_id IS ? AND sequence=? AND record_schema=? AND "
-            "transform_hash=? AND normalizer_version=?",
-            (
-                marker["dataset_id"],
-                marker["version"],
-                marker["generation_id"],
-                marker["chain_hash"],
-                marker["request_hash"],
-                marker["row_count"],
-                marker["parent_id"],
-                marker["sequence"],
-                marker["record_schema"],
-                spec.sha256,
-                spec.mapper_name,
-            ),
-        ).fetchone()
-        if catalog is None:
-            raise ValueError("catalog and promoted generation disagree")
-        _check_flags(workspace, spec.domain, str(marker["generation_id"]), manifest, budget)
-    head = verify_generation_bulk(workspace.market, generation_id, budget=budget, deep=deep)
+    # DuckDB holds the budget's share from the first statement on, the flag scans
+    # included, not only once the rows are rehashed.
+    with budgeted(workspace.market, budget, "verifying a promoted generation"):
+        chain = generation_chain(workspace.market, generation_id)
+        for marker in chain:
+            operation = get_operation(workspace.state, str(marker["operation_id"]))
+            if (
+                operation is None
+                or operation["kind"] != OPERATION_KIND
+                or operation["phase"] != "COMPLETED"
+                or operation["request_hash"] != marker["request_hash"]
+                or operation["target_id"] != marker["generation_id"]
+                or operation["expected_parent"] != marker["parent_id"]
+            ):
+                raise ValueError("promoted generation has no matching completed intent")
+            spec, manifest = _evidence(workspace, operation)
+            _manifest_matches(marker, manifest)
+            catalog = workspace.state.execute(
+                "SELECT 1 FROM dataset_versions WHERE status='committed' AND dataset_id=? AND "
+                "version=? AND generation_id=? AND chain_hash=? AND manifest_hash=? AND "
+                "row_count=? AND parent_generation_id IS ? AND sequence=? AND record_schema=? "
+                "AND transform_hash=? AND normalizer_version=?",
+                (
+                    marker["dataset_id"],
+                    marker["version"],
+                    marker["generation_id"],
+                    marker["chain_hash"],
+                    marker["request_hash"],
+                    marker["row_count"],
+                    marker["parent_id"],
+                    marker["sequence"],
+                    marker["record_schema"],
+                    spec.sha256,
+                    spec.mapper_name,
+                ),
+            ).fetchone()
+            if catalog is None:
+                raise ValueError("catalog and promoted generation disagree")
+            _check_flags(workspace, spec.domain, str(marker["generation_id"]), manifest, budget)
+        head = verify_generation_bulk(workspace.market, generation_id, budget=budget, deep=deep)
     return {
         "verified": True,
         "dataset_id": head["dataset_id"],

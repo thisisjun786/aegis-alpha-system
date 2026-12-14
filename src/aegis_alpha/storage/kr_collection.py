@@ -24,6 +24,7 @@ at most one completed corp code list.
 
 ``collect_kind`` fetches KIND's KOSPI and KOSDAQ listed-company lists and commits each
 answer with its receipt as a ``kind-listings`` content source (``kr_identity.kind_unit``).
+A list that does not commit is counted in ``outcome_classes`` (``kind.failure_class``).
 """
 
 from __future__ import annotations
@@ -748,6 +749,7 @@ def collect_kind(
     state = workspace.state
     settled = ledger.recover(state, KIND_PROVIDER, at_us=_us(clock()))
     results: list[dict[str, object]] = []
+    classes: list[collection_outcome.OutcomeClass | None] = []
     for list_id in lists:
         attempt = ledger.reserve(state, _kind_job(list_id), at_us=_us(clock()))
         ledger.start(state, attempt, at_us=_us(clock()))
@@ -756,6 +758,7 @@ def collect_kind(
         except TransportError:
             ledger.uncertain(state, attempt, at_us=_us(clock()))
             results.append({"list": list_id, "status": "uncertain"})
+            classes.append(kind_lists.failure_class(None))
             continue
         receipt = response.receipt()
         put_raw(workspace.paths.raw, response.answer.body)
@@ -776,7 +779,9 @@ def collect_kind(
             outcome="FAILED" if unit is None else COMPLETED,
             at_us=_us(clock()),
         )
-        if unit is not None:
+        if unit is None:
+            classes.append(kind_lists.failure_class(response.answer.status))
+        else:
             entry |= {"status": "committed", **import_unit(workspace, unit)}
         results.append(entry)
     return {
@@ -784,4 +789,5 @@ def collect_kind(
         "provider_calls": len(results),
         "recovered_attempts": settled,
         "lists": results,
+        "outcome_classes": collection_outcome.counts(classes),
     }

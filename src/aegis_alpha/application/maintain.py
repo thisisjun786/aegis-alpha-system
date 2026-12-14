@@ -31,7 +31,8 @@ one without asking any answered request again. ``plan`` opens the installation r
 and reports what each stage would do; it reads no credential and calls no provider.
 
 The exit code is 0 when every stage completed (a spent budget is a completion), 1 when a
-stage failed or a provider stopped on a refusal, and 2 when Qveris stopped on an unsettled
+stage failed or a provider stopped on a refusal (for KIND, a list counted ``failed``; a
+``transient`` one is asked again by the next run), and 2 when Qveris stopped on an unsettled
 paid call that needs settlement or quarantine. A named start that waits for its calendar,
 identity snapshot or referenced generation is reported, never a failure.
 """
@@ -62,7 +63,6 @@ if TYPE_CHECKING:
 REPORT_SCHEMA: Final = "aas-maintain-report-v1"
 REPORT_NAME: Final = "maintain-report.json"
 COLLECTORS: Final = ("kind", "dart", "sec", "fred", "qveris")
-CLASSIFIED: Final = ("dart", "sec", "fred", "qveris")  # report ``outcome_classes``
 _PREVIOUS_REPORT_BYTES: Final = 64 * 1024 * 1024
 _LOCAL_ERRORS: Final = (ValueError, TypeError, OSError, RuntimeError, KeyError)
 
@@ -257,8 +257,7 @@ def _collect(  # noqa: C901 -- one stage per provider, in order
             from aegis_alpha.storage.kr_collection import collect_kind as collect
 
             result = collect(workspace, kind(), clock=clock)
-            lists = cast("list[dict[str, object]]", result["lists"])
-            if any(item.get("status") != "committed" for item in lists):
+            if cast("dict[str, int]", result["outcome_classes"])["failed"]:
                 run.stopped.append("kind")
             return result
 
@@ -501,7 +500,7 @@ def _outcome_classes(stages: dict[str, object]) -> dict[str, object]:
     """Failed, empty and transient counts (``collection_outcome``) of each collector that ran."""
     return {
         name: cast("dict[str, object]", stages[name])["outcome_classes"]
-        for name in CLASSIFIED
+        for name in COLLECTORS
         if name in stages and "outcome_classes" in cast("dict[str, object]", stages[name])
     }
 

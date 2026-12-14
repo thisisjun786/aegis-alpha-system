@@ -637,7 +637,7 @@ compact는 새로 쓴 루트를 항상 deep으로 검증한다.
 | 멤버십·전략·문서·run·catalog | 모두 | 모두 |
 | 승격·봉인 chain | 모든 leaf | 새 generation을 포함한 chain만, 나머지는 chain만 걷는다 |
 | 시장 행 감사 | 전체 | core catalog, 모든 marker의 도메인, 모든 flag의 marker는 그대로. 행은 새 generation의 행 수·다른 도메인 행·flag만 (도메인 전체 감사와 `--deep` 중복 감사는 전체 검증만) |
-| 원천 테이블 | 모든 원천 | 새 원천만. 모든 marker의 intent·은퇴·link는 검사 |
+| 원천 테이블 | 모든 원천 | 새 원천의 테이블과 content ID 문서 재해싱만. 모든 marker의 intent·은퇴·link 행과 ID 문서의 존재·크기는 검사 |
 | raw 파일 | 모든 `source_files` | 새 snapshot의 파일만 |
 
 이전 보고에서 `coverage`를 쓸 수 없는 이유(`scope_fallback`): `no_previous_report`(파일 없음·읽을 수 없음·1 MiB 초과),
@@ -650,6 +650,10 @@ generation·원천·원천 파일 수), 다음 실행이 쓸 `coverage`, 단계�
 보이는 cgroup v2의 `memory.current`·`memory.swap.current`·`memory.stat` anon/file, 그 밖에서는 `getrusage` 최대 RSS,
 DuckDB `duckdb_memory()` 합계, 이미 import된 PyArrow 풀을 담고, 읽을 수 없는 항목은 키 없이 뺀다. 나머지 키와 값은 전체
 검증과 같고, 범위 보고도 다음 `--since`의 입력이 된다.
+
+읽기 전용으로 연 `db verify`는 시장 행 감사가 끝나면 market 연결을 닫고 같은 파일을 다시 열어 DuckDB가 쥔 테이블
+블록을 돌려준다. 파일의 장치·inode·메타데이터나 `store_info`가 승인 때와 다르면 거부한다. `backup`·`compact`·`migrate`처럼
+쓰기 연결로 검증하는 명령은 연결을 닫지 않는다.
 
 `--since`가 건너뛴 기록은 이전 보고 뒤의 손상을 다음 전체 검증까지 알리지 않는다. 보고는 새 파일로 쓴 뒤 이름을
 바꾼다. `--since`가 읽는 파일로 stdout을 리디렉션하면 읽기 전에 파일이 비어 전체 검증으로 돌아간다. 매일 `--since`,
@@ -1448,8 +1452,10 @@ aas collect kind run [--home HOME]
 commit에는 `pyarrow`(legacy extra)가 필요하다.
 
 `kind run`은 KIND 유가증권·코스닥 상장법인목록을 받아 각각 `kind-listings-<hex>` 원천으로 commit한다. 두
-목록이 모두 commit되면 다음 `dart` 계획은 그 단축코드의 회사로 좁혀진다. 목록 하나라도 commit되지 않으면
-종료 코드 1이다.
+목록이 모두 commit되면 다음 `dart` 계획은 그 단축코드의 회사로 좁혀진다. commit되지 않은 목록은 보고의
+`outcome_classes`에서 HTTP 5xx·429, 거부한 redirect(310), 답을 받지 못한 호출이면 `transient`, 그 밖의 답(403 같은
+거부, 다른 4xx, 상장법인목록 표가 아닌 답)이면 `failed`로 센다. `failed` 목록이 있으면 종료 코드 1이고,
+`transient` 목록만 있으면 0이다(다음 실행이 다시 받는다).
 
 첫 `dart run` 전에 `kind run`으로 두 목록을 commit한다. 두 목록이 없으면 계획은 corp code 목록에서 종목코드가
 있는 모든 회사(상장폐지·코넥스 포함)를 묻고 보고서의 `kind_filter`가 `false`다. `dart plan`으로
@@ -1575,12 +1581,14 @@ US 종목 목록의 하루 단위 claim 증분, dataset chain 승격, head·wate
 group은 [Qveris 원문 수집](#명시한-job의-수집과-적재)의 `quarantine`으로 사유와 함께 격리한다. 격리된 요청은
 다음 날 새 job으로 다시 묻는다.
 
-보고의 `outcome_classes`는 이번 실행에서 돌린 수집기(`dart`, `sec`, `fred`, `qveris`)마다 완료되지 않은 답을
+보고의 `outcome_classes`는 이번 실행에서 돌린 수집기(`kind`, `dart`, `sec`, `fred`, `qveris`)마다 완료되지 않은 답을
 같은 키 `failed`·`empty`·`transient`로 센다(각 공급자 단계에도 같은 값이 있다). `empty`는 공급자가 없다고 답한 것
 (FRED의 "does not exist"와 최신 vintage로 확인한 빈 창, SEC 404, OpenDART `013`, Qveris의 정산된 무과금 빈 답),
-`transient`는 빈 답으로 읽히지 않은 HTTP 5xx(Qveris는 execution ID 없이 5xx를 받은 미정산 page), `failed`는 그 밖의
-완료되지 않은 답(거부, 읽을 수 없는 본문, Qveris의 정산된 실패)이다. 공급자 고유 사유는 영수증의 사유로 남고, 답을
-받지 못한 호출은 `uncertain`으로 따로 센다. 이 분류는 재시도·대기·과금 규칙을 바꾸지 않는다. 필드가 추가된 것이라
+`transient`는 빈 답으로 읽히지 않은 HTTP 5xx(Qveris는 execution ID 없이 5xx를 받은 미정산 page, KIND는 5xx·429·
+거부한 redirect 310·답을 받지 못한 호출), `failed`는 그 밖의 완료되지 않은 답(거부, 읽을 수 없는 본문, Qveris의 정산된
+실패)이다. 공급자 고유 사유는 영수증의 사유로 남고, KIND 밖에서 답을 받지 못한 호출은 `uncertain`으로 따로 센다. KIND는
+`failed` 목록이 있을 때만 `stopped_providers`에 들고 종료 코드 1을 만들며, `transient` 목록은 다음 실행이 다시 받는다.
+이 분류는 재시도·대기·과금 규칙을 바꾸지 않는다. 필드가 추가된 것이라
 스키마 이름은 `aas-maintain-report-v1` 그대로다.
 
 `plan`은 읽기 전용으로 같은 단계를 계획한다. 자격 증명을 읽지 않고 공급자를 부르지 않는다. 공급자별 계획(KR은

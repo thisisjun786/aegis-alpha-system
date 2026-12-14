@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import uuid
@@ -110,5 +111,18 @@ def verify_raw(root: Path, relative: str, digest: str, size: int) -> None:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             hasher.update(chunk)
         observed = hasher.hexdigest()
+        _drop_cached_pages(source.fileno())
         if observed != digest or os.fstat(source.fileno()).st_size != size:
             raise ValueError("raw source checksum or size mismatch")
+
+
+def _drop_cached_pages(descriptor: int) -> None:
+    """Advise the kernel that a file read once for its hash need not stay in the page cache.
+
+    Verification reads every raw file once; each would otherwise stay cached, and a cgroup
+    counts cached pages against its memory limit. Advice only: a platform without ``posix_fadvise``
+    or a file system that refuses it changes nothing.
+    """
+    if hasattr(os, "posix_fadvise"):
+        with contextlib.suppress(OSError):
+            os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)

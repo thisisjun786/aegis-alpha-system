@@ -63,6 +63,9 @@ contract. This is a new embedded implementation, not a port of retired SQLite.
   markers' domain and count both ways, and every quality flag names a stored revision of
   its marker; `deep` adds domain-wide `(record_id, revision_id)` and flag key duplicates,
   checked in passes sized from measured rows and key bytes. Each audit passes or raises.
+  A read-only admission then closes its market handle and reopens the same file
+  (`Workspace.reopen_read_only_market`), refusing a changed file or store identity, so
+  DuckDB returns the audit's buffers; a writable handle is never closed there.
 - `verify_scope` owns `aas db verify --since PREVIOUS_REPORT`: every report carries `coverage` (a cursor, the latest completed operation time, and counts of the operations, committed generations, source markers and source files completed at or before it). A run recounts them under the previous cursor and scopes to the records not proven old only when every count matches; any other case (missing, malformed or foreign report, an operation of an unknown kind after the cursor, changed counts) runs the full verification and names the reason. Records with no operation row (membership, conventions, feature and input documents, backtest requests) are always fully checked, `verify_workspace(scope=None)` stays the default for backup, restore, compact and migrate, and a scoped run never changes the default report.
 - `market_integrity` holds generation integrity without relying on key constraints. Both
   writers open their publication with `begin_publication`: BEGIN, then a first write that
@@ -420,7 +423,8 @@ contract. This is a new embedded implementation, not a port of retired SQLite.
   a million). Both read neighbouring rows, so their partition date is always NULL and a spec
   pins every part. A dividend whose ex-date session sits in another part names that row as
   its second source (`_aas_also_pin`): ingested at the later `sl:` link, with an
-  `evidence_source` flag naming it. `norgate.status@1` reads master listings and delistings, a delisting
+  `evidence_source` flag naming it. A capital step names its factor row the same way, or the
+  factorless row just before it when only that one sits in another part. `norgate.status@1` reads master listings and delistings, a delisting
   known no earlier than the last session. `fmp.dividends@1` and `fmp.splits@1` share
   `fmp.revision_runs` with the FMP prices; a key with two values at one instant is never
   selected, because FMP lists two payments on one ex-date that way.
