@@ -1477,6 +1477,23 @@ def test_names_outside_the_part_pattern_are_not_parts(
 
 
 @pytest.mark.parametrize("kind", ["identity", "universe"])
+def test_part_suffix_after_a_nul_is_still_refused(
+    workspace: Workspace, manifests: Manifests, kind: str
+) -> None:
+    """SQLite's length() stops at a NUL, so this name passes the length check as a part."""
+    pin = manifests.identity_pin if kind == "identity" else manifests.universe_pin
+    name = "m#xxxxx\x00#00000"
+    if kind == "identity":
+        workspace.state.execute("INSERT INTO identity_snapshots VALUES (?,?,1)", (name, "a" * 64))
+    else:
+        workspace.state.execute("INSERT INTO universe_versions VALUES ('u',?,?)", (name, "a" * 64))
+    with pytest.raises(ValueError, match="not contiguous"):
+        membership_pins.membership_parts(workspace.state, pin)
+    with pytest.raises(ValueError, match="not contiguous"):
+        evidence(workspace, pin)
+
+
+@pytest.mark.parametrize("kind", ["identity", "universe"])
 def test_part_lookup_reads_headers_by_primary_key(
     workspace: Workspace, manifests: Manifests, kind: str
 ) -> None:

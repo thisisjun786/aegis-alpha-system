@@ -569,19 +569,19 @@ def _part_pins(
     if _root_has_members(connection, pin) or pin.content_hash == _empty_document_hash(pin):
         return ()
     root = pin.snapshot_id if isinstance(pin, IdentityPin) else pin.version
-    first, last = part_name(root, 0), part_name(root, 10**_PART_DIGITS - 1)
-    width = len(first)
+    # Every name starting with root + "#" sorts in [root + "#", root + "$").
+    low, high, width = root + "#", root + "$", len(root) + 1 + _PART_DIGITS
     if isinstance(pin, IdentityPin):
         rows = connection.execute(
             "SELECT snapshot_id,content_hash FROM identity_snapshots "
-            "WHERE snapshot_id BETWEEN ? AND ? AND length(snapshot_id)=?",
-            (first, last, width),
+            "WHERE snapshot_id>=? AND snapshot_id<? AND length(snapshot_id)=?",
+            (low, high, width),
         ).fetchall()
     else:
         rows = connection.execute(
             "SELECT version,content_hash FROM universe_versions WHERE universe_id=? "
-            "AND version BETWEEN ? AND ? AND length(version)=?",
-            (pin.universe_id, first, last, width),
+            "AND version>=? AND version<? AND length(version)=?",
+            (pin.universe_id, low, high, width),
         ).fetchall()
     found = sorted((str(name), str(digest)) for name, digest in rows if is_part_name(str(name)))
     if not found:
