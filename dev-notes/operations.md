@@ -1649,8 +1649,8 @@ identity 단계는 그 목록의 행을 등록된 FMP ISIN으로 Norgate 상품�
 | `unpublished_sources` | 어떤 기록도 게시하지 않은 원천 수. 게시된 뒤 다시 계획돼 빈 delta로 끝난 원천은 행이 이미 게시돼 있으므로 세지 않는다 |
 | `oldest_date` | 그 원천들이 덮는 가장 이른 partition 날짜(partition이 없으면 첫 `unresolved` 기록의 UTC 날짜) |
 | `rows_by_reason` | `prices.us.eodhd`(와 `.r<N>`)에만 있다. 그 원천 행을 지금의 registry와 US 목록으로 판정한 사유별 행 수. `resolved`(이제 등록 claim이 덮음, 다음 승격을 기다림), `list_claimable`(다음 identity 단계가 등록할 날), `list_not_observed`(그날 목록에 없음), 그 밖은 목록 사유(`list_isin_missing` 등) |
-| `rows_by_class` | 같은 항목. `resolved`가 아닌 사유마다 목록 `Type`의 종류별 행 수(`common_stock`, `etf`, `mutual_fund`, `warrant`, `unknown` 등) |
-| `rows_by_disposition` | 같은 항목. `resolved`가 아닌 행의 처리별 수: `register`(그 상품의 ISIN 원천이 생기면 해석됨), `unresolved`(사유와 함께 남김), `out_of_scope`(상품이 없는 종류) |
+| `rows_by_class` | 같은 항목. `resolved`가 아닌 사유마다 목록 `Type`의 종류별 행 수(`common_stock`, `etf`, `mutual_fund`, `warrant`, `unknown` 등). `list_not_observed`는 읽은 목록 중 그 심볼을 가진 가장 가까운 목록 날의 종류다(같은 거리면 앞의 날, 섞이면 `mixed`, 그런 목록이 없으면 `unknown`) |
+| `rows_by_disposition` | 같은 항목. `resolved`가 아닌 행을 무엇이 해석하는지별 수: `register`(`list_claimable`, 다음 identity 단계가 등록함), `needs_isin_assertion`(미등록 ISIN, 앞 보유자가 Norgate 상품: 그 상품의 ISIN assertion이 있어야 해석됨), `no_isin_source`(행에 ISIN이 없음: 지금 계획에 채울 원천이 없음), `out_of_scope`(상품이 없는 종류), `unresolved`(사유와 함께 남김) |
 
 `status.us.eodhd`(와 `.r<N>`) 항목에도 `rows_by_reason`·`rows_by_class`가 있다. 기다리는 US 상장폐지 목록의 행을
 지금 registry의 FMP `isin` 소유자로 판정한 수다: `isin_missing`(ISIN 없음, 끌어내지 않음), `isin_invalid`,
@@ -1660,7 +1660,8 @@ identity 단계는 그 목록의 행을 등록된 FMP ISIN으로 Norgate 상품�
 "standing_unresolved": {"prices.us.eodhd": {"sources": 44, "rows": 528400, "rows_unavailable": 0,
   "unresolved_tokens": 528000, "unpublished_sources": 44, "oldest_date": "2026-09-09",
   "rows_by_reason": {"list_isin_missing": 300, "list_not_observed": 100, "resolved": 528000},
-  "rows_by_class": {"list_isin_missing": {"mutual_fund": 300}, "list_not_observed": {"unknown": 100}},
+  "rows_by_class": {"list_isin_missing": {"mutual_fund": 300},
+                    "list_not_observed": {"etf": 40, "unknown": 60}},
   "rows_by_disposition": {"out_of_scope": 300, "unresolved": 100}}}
 ```
 

@@ -60,14 +60,19 @@ and those left unbridged) and the unobserved weekdays between observations
 
 Every unresolved day also gets a symbol class and a disposition, for the report only (they
 never reach a claim). The class is the list row's provider ``Type`` label
-(``symbol_class``); the disposition (``disposition``) is ``out_of_scope`` when the class has
-no instrument in the Norgate-anchored registry (preferred shares, warrants, units, rights,
-debt, mutual funds) and no row of the day names an instrument, ``register`` when the ISIN
-is missing or unregistered for a symbol a registered or accepted claim held before (an
-ISIN-bearing source for that instrument would resolve it), and ``unresolved`` otherwise
-(``unresolved_classes``, ``unresolved_dispositions``). ``unresolved_breakdown`` counts the
-rows of waiting US bar sources the same way, judged against the current registry, for the
-maintenance report's ``standing_unresolved``.
+(``symbol_class``); the disposition (``disposition``) names what would resolve the day:
+``out_of_scope`` when the class has no instrument in the Norgate-anchored registry
+(preferred shares, warrants, units, rights, debt, mutual funds) and no row of the day names
+an instrument, ``no_isin_source`` when the row has no ISIN (no source of the current plan
+supplies US ISINs), ``needs_isin_assertion`` when the ISIN is unregistered and the symbol's
+latest earlier holder is a Norgate instrument (only a registered ISIN assertion of that
+instrument resolves it: no Norgate claim covers a list day after Norgate's last, so the
+ISIN can never join it here), and ``unresolved`` otherwise (``unresolved_classes``,
+``unresolved_dispositions``). ``unresolved_breakdown`` counts the rows of waiting US bar
+sources the same way, judged against the current registry, for the maintenance report's
+``standing_unresolved``; there ``register`` marks only a day the next identity stage claims
+(``list_claimable``), and a day no list covers (``list_not_observed``) takes the class of
+the nearest list day naming its symbol.
 
 The registered claims and ISIN owners come from the registry itself, so the result is a
 registry document of new assertions only, which registration validates like any other.
@@ -142,8 +147,6 @@ OUT_OF_SCOPE_CLASSES: Final = frozenset(
     {"mutual_fund", "preferred", "warrant", "unit", "right", "debt"}
 )
 """Classes the Norgate-anchored US registry holds no instrument kind for."""
-REGISTRABLE: Final = frozenset({"list_isin_missing", "list_isin_unregistered"})
-"""Reasons an ISIN-bearing source for an already registered instrument would resolve."""
 LISTING_CLASSES: Final = frozenset({"common_stock", "etf", "fund"})
 """Classes whose unregistered ISIN may mint a new ``us_isin`` instrument."""
 _UNREGISTERED: Final = "unresolved:list_isin_unregistered"
@@ -283,20 +286,24 @@ def symbol_class(label: object) -> str:
     return CLASSES.get(label, "other")
 
 
-def disposition(reason: str, kind: str, *, names_instrument: bool, held_before: bool) -> str:
-    """How an unresolved symbol-day is handled: ``register``, ``unresolved`` or
-    ``out_of_scope``.
+def disposition(reason: str, kind: str, *, names_instrument: bool, norgate_holder: bool) -> str:
+    """What would resolve an unresolved symbol-day: ``out_of_scope``, ``no_isin_source``,
+    ``needs_isin_assertion`` or ``unresolved``.
 
     A day no row of which names an instrument is out of scope when its class has no
-    instrument kind in the registry. A missing or unregistered ISIN of a symbol some claim
-    held before can be registered by an ISIN-bearing source for that instrument. Everything
-    else (a new listing, an invalid or repeated ISIN, a moved or unbracketed symbol) stays
-    unresolved with its reason: nothing here infers an instrument.
+    instrument kind in the registry. A row without an ISIN waits for an ISIN that no source
+    of the current plan supplies. An unregistered ISIN of a symbol whose latest earlier
+    holder is a Norgate instrument waits for an ISIN assertion of that instrument: the list
+    neither joins it (no registered claim covers a day after Norgate's last) nor mints
+    beside it. Everything else (a new listing, an invalid or repeated ISIN, a moved or
+    unbracketed symbol) stays unresolved with its reason: nothing here infers an instrument.
     """
     if kind in OUT_OF_SCOPE_CLASSES and not names_instrument:
         return "out_of_scope"
-    if reason in REGISTRABLE and held_before:
-        return "register"
+    if reason == "list_isin_missing":
+        return "no_isin_source"
+    if reason == "list_isin_unregistered" and norgate_holder:
+        return "needs_isin_assertion"
     return "unresolved"
 
 
@@ -652,6 +659,12 @@ class _Index:
         for found in (*self.named.values(), *self.seen.values()):
             found.sort()
 
+    def norgate_holder(self, symbol: str, day: date) -> bool:
+        """Whether the symbol's latest earlier holder (``before``) is a Norgate instrument."""
+        before = self.before(symbol, day)
+        anchor = None if before is None else self.anchors.get(before.outcome)
+        return anchor is not None and anchor[0] == "norgate_assetid"
+
     def isin_anchor(self, instrument: str) -> str | None:
         anchor = self.anchors.get(instrument)
         return anchor[1] if anchor is not None and anchor[0] == ISIN_ANCHOR else None
@@ -812,14 +825,14 @@ def _build(
                 claims.bridge_unresolved[judged].add(symbol)
             claims.unresolved[judged][symbol].add(day)
             claims.judged[symbol, day] = _classified(
-                judged, grouped[symbol, day], held_before=index.before(symbol, day) is not None
+                judged, grouped[symbol, day], norgate_holder=index.norgate_holder(symbol, day)
             )
             continue
         first, start = judged
         evidence = min((item.evidence for item in grouped[symbol, day]),
                        key=lambda item: item.order())  # fmt: skip
         claims.assertions.append(_assertion(index.anchors[named], symbol, first, day, evidence))
-        claims.claimed_kinds.append(_classified("", grouped[symbol, day], held_before=True)[1])
+        claims.claimed_kinds.append(_kind(grouped[symbol, day]))
         claims.claimed_days.add(day)
         index.accept(symbol, first, day, named, evidence.source)
         if first < day:
@@ -974,15 +987,20 @@ def _single(symbol: str, day: date, outcome: str, index: _Index) -> str | tuple[
     return day, None
 
 
+def _kind(items: Iterable[Observation]) -> str:
+    """The symbol class of one symbol-day's rows, ``mixed`` when they disagree."""
+    kinds = {item.kind for item in items}
+    return kinds.pop() if len(kinds) == 1 else "mixed"
+
+
 def _classified(
-    reason: str, items: Sequence[Observation], *, held_before: bool
+    reason: str, items: Sequence[Observation], *, norgate_holder: bool
 ) -> tuple[str, str, str]:
     """(reason, symbol class, disposition) of an unresolved symbol-day's observations."""
-    kinds = {item.kind for item in items}
-    kind = kinds.pop() if len(kinds) == 1 else "mixed"
+    kind = _kind(items)
     names = any(item.names is not None for item in items)
     return reason, kind, disposition(reason, kind, names_instrument=names,
-                                     held_before=held_before)  # fmt: skip
+                                     norgate_holder=norgate_holder)  # fmt: skip
 
 
 def _registry_edge(claims: SymbolClaims, registry: Registry) -> None:
@@ -1293,8 +1311,9 @@ def _waiting_rows(
 
 def _judge_now(
     workspace: Workspace, registry: Registry, waiting: Iterable[tuple[str, date]]
-) -> SymbolClaims:
-    """One build of the US lists over the waiting symbol-days, against ``registry``.
+) -> tuple[SymbolClaims, list[SourceRows]]:
+    """One build of the US lists over the waiting symbol-days, against ``registry``, and
+    the lists it read.
 
     Only the rows of the waiting symbols and of the ISINs their rows' instruments carry are
     read, from the lists linked since ``MAX_BRIDGE_DAYS`` before the earliest waiting day.
@@ -1319,14 +1338,38 @@ def _judge_now(
             for owner in registry.owners.get(cast("str", row[position]), ()):
                 isins |= carried[owner]
     sources = read(_keeper(codes, frozenset(isins))) if isins else named
-    return build_symbol_claims(sources, registry)
+    return build_symbol_claims(sources, registry), sources
+
+
+def _nearest_classes(
+    sources: Sequence[SourceRows], registry: Registry
+) -> Callable[[str, date], str]:
+    """The class of a symbol on the list day nearest a day (the earlier one on a tie,
+    ``mixed`` when that day's rows disagree), ``unknown`` when no list read names the
+    symbol. For the report only."""
+    observed: dict[str, dict[date, list[Observation]]] = defaultdict(lambda: defaultdict(list))
+    for item in map_us_symbol_lists(sources, registry)[0]:
+        observed[item.symbol][item.day].append(item)
+    days = {symbol: sorted(found) for symbol, found in observed.items()}
+
+    def nearest(symbol: str, day: date) -> str:
+        seen = days.get(symbol)
+        if not seen:
+            return "unknown"
+        position = bisect_left(seen, day)
+        near = min(seen[max(position - 1, 0):position + 1],
+                   key=lambda other: (abs((other - day).days), other))  # fmt: skip
+        return _kind(observed[symbol][near])
+
+    return nearest
 
 
 def _judged_rows(
     workspace: Workspace, registry: Registry, waiting: Mapping[tuple[str, date], int]
 ) -> list[tuple[str, str, str, int]]:
     """(reason, symbol class, disposition, rows) of each waiting symbol-day, judged now."""
-    built = _judge_now(workspace, registry, waiting)
+    built, sources = _judge_now(workspace, registry, waiting)
+    nearest = _nearest_classes(sources, registry)
     claimed: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
     for row, kind in zip(built.assertions, built.claimed_kinds, strict=True):
         claimed[str(row["token"])].append(
@@ -1342,7 +1385,7 @@ def _judged_rows(
         elif kinds:
             found.append((CLAIMABLE, kinds[0], "register", count))
         else:
-            found.append((NOT_OBSERVED, "unknown", "unresolved", count))
+            found.append((NOT_OBSERVED, nearest(symbol, day), "unresolved", count))
     return found
 
 
@@ -1366,8 +1409,11 @@ def unresolved_breakdown(
     holds at the New York start of its date is ``resolved`` (its source waits for the next
     promotion). Every other row takes the reason one build of the US lists gives its
     symbol-day today (``list_claimable`` when that build would claim it, so the identity
-    stage registers it next; ``list_not_observed`` when no list row covers it), with the
-    symbol class and disposition of ``disposition``. SELECT only.
+    stage registers it next, disposition ``register``; ``list_not_observed`` when no list
+    row covers it), with the symbol class and disposition of ``disposition``. A
+    ``list_not_observed`` row takes its class from the nearest list day naming its symbol
+    among the lists read (the earlier on a tie, ``unknown`` with none) and stays
+    ``unresolved``. SELECT only.
     """
     rows = _waiting_rows(workspace, tables)
     registry = read_registry(workspace.state)
