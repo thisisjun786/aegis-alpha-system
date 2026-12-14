@@ -38,7 +38,7 @@ from aegis_alpha.storage.verify_scope import phase, scope_bytes
 if TYPE_CHECKING:
     import sqlite3
 
-    from aegis_alpha.storage.verify_scope import Scope
+    from aegis_alpha.storage.verify_scope import Phases, Scope
     from aegis_alpha.storage.workspace import Workspace
 
 
@@ -171,7 +171,7 @@ def verify_publications(
     budget: ComputeBudget | None = None,
     deep: bool = False,
     scope: Scope | None = None,
-    phase_seconds: dict[str, float] | None = None,
+    phases: Phases | None = None,
 ) -> tuple[list[sqlite3.Row], ComputeBudget]:
     """Verify every committed publication's rows against its evidence, then audit the market.
 
@@ -213,7 +213,7 @@ def verify_publications(
         verify_promotion,
     )
 
-    with phase(phase_seconds, "publications"):
+    with phase(phases, "publications"):
         for generation in sorted(committed - parents):
             if scope is None or not scope.generations.isdisjoint(_chain_ids(workspace, generation)):
                 # A promoted chain is evidenced by its spec, manifest and flags, not an
@@ -229,7 +229,7 @@ def verify_publications(
     # catalog's shape, every domain's per-generation counts against the markers both
     # ways and every flag's reference; deep adds domain-wide duplicate keys. It passes or
     # raises, so the report keeps its shape.
-    with phase(phase_seconds, "market_audit"):
+    with phase(phases, "market_audit"):
         if scope is None:
             audit_market(workspace.market, budget, deep=deep)
         else:
@@ -243,7 +243,7 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
     budget: ComputeBudget | None = None,
     deep: bool = False,
     scope: Scope | None = None,
-    phase_seconds: dict[str, float] | None = None,
+    phases: Phases | None = None,
 ) -> dict[str, object]:
     """Verify under a caller-owned allocation, retaining the serial default when omitted.
 
@@ -257,12 +257,12 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
     ``scope`` (from ``verify_scope``) narrows the checks of records a previous
     verification covered: no SQLite integrity pass, the publications, market rows, source
     tables and raw files of the scope only. Everything without an operation record is
-    checked in full, and the report is the same as a full one. ``phase_seconds``, when
-    given, receives each phase's wall time; neither enters the report.
+    checked in full, and the report is the same as a full one. ``phases``, when given,
+    receives each phase's wall time and memory; neither enters the report.
     """
     # Before anything else, the SQLite and membership checks included: every core market
     # name resolves to the stored table.
-    with phase(phase_seconds, "core_names"):
+    with phase(phases, "core_names"):
         check_core_names(workspace.market)
     budget = budget or ComputeBudget(Fraction(1), 512 * 1024 * 1024)
     if scope is not None:
@@ -273,7 +273,7 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
     if workspace.strategies is None:
         raise ValueError("strategy store is required for complete verification")
     if scope is None:
-        with phase(phase_seconds, "sqlite_integrity"):
+        with phase(phases, "sqlite_integrity"):
             for connection in (workspace.state, workspace.strategies):
                 if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                     raise ValueError("SQLite integrity check failed")
@@ -281,7 +281,7 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
                     raise ValueError("SQLite foreign key check failed")
     # Bound variable-width header enumeration before handing each exact pin to
     # the shared aggregate/content verifier. A root alone cannot exceed 1 MiB.
-    with phase(phase_seconds, "membership"):
+    with phase(phases, "membership"):
         for sql in (
             (
                 "SELECT EXISTS(SELECT 1 FROM identity_snapshots "
@@ -296,9 +296,9 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
                 raise ValueError("membership root exceeds document byte limit")
         _verify_membership(workspace, allowance)
     versions, held = verify_publications(
-        workspace, budget=budget, deep=deep, scope=scope, phase_seconds=phase_seconds
+        workspace, budget=budget, deep=deep, scope=scope, phases=phases
     )
-    with phase(phase_seconds, "raw"):
+    with phase(phases, "raw"):
         for source in workspace.state.execute(
             "SELECT snapshot_id,relative_path,byte_hash,size_bytes FROM source_files"
         ):
@@ -309,7 +309,7 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
                     source["byte_hash"],
                     source["size_bytes"],
                 )
-    with phase(phase_seconds, "strategies"):
+    with phase(phases, "strategies"):
         # This list stays live while every strategy is verified, so charge it first.
         # Held only while the strategies below are verified, then released.
         _admit_retained(
@@ -343,7 +343,7 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
         from aegis_alpha.storage.strategy_registry import verify_registry  # noqa: PLC0415
 
         registry = verify_registry(workspace)
-    with phase(phase_seconds, "documents"):
+    with phase(phases, "documents"):
         # read_convention decodes and re-canonicalizes one whole document at a time.
         _admit_document(
             workspace.state.execute(
@@ -357,10 +357,10 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
         ):
             read_convention(workspace.state, ConventionPin(*convention))
         _verify_input_documents(workspace, held)
-    with phase(phase_seconds, "runs"):
+    with phase(phases, "runs"):
         _verify_artifacts(workspace)
         unfinished_runs = _verify_runs(workspace, held)
-    with phase(phase_seconds, "catalog"):
+    with phase(phases, "catalog"):
         pending = workspace.state.execute(
             "SELECT count(*) FROM storage_operations WHERE phase='PREPARED'"
         ).fetchone()[0]
@@ -397,7 +397,7 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
 
     # The catalog and generation lists are still held, so source verification is
     # admitted against what is left rather than the whole allowance.
-    with phase(phase_seconds, "sources"):
+    with phase(phases, "sources"):
         sources = verify_sources(
             workspace,
             budget=held,

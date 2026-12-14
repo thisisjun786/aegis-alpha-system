@@ -501,3 +501,52 @@ def test_real_macos_backend_matches_independent_sources() -> None:
     expected = (pages["free"] + pages["inactive"] + pages["speculative"]) * page
     # vm_stat free excludes speculative pages, host_statistics64 free includes them.
     assert abs(available - expected) <= 0.1 * memsize
+
+
+def test_linux_process_memory_reads_status_and_the_visible_cgroup(
+    capacity: tuple[dict[str, str], Path],
+) -> None:
+    _, cgroup = capacity
+    (resources._PROC_ROOT / "self/status").write_text(
+        "Name:\tpython\nVmPeak:\t  999 kB\nVmHWM:\t  300 kB\nVmRSS:\t  200 kB\nVmSwap:\t   10 kB\n"
+    )
+    job = cgroup / "slice/job"
+    (job / "memory.current").write_text("5000\n")
+    (job / "memory.swap.current").write_text("700\n")
+    (job / "memory.stat").write_text("anon 4000\nfile 900\nanon_thp 0\nfile_mapped 3\n")
+    assert resources.process_memory() == {
+        "rss_bytes": 200 * 1024,
+        "rss_peak_bytes": 300 * 1024,
+        "swap_bytes": 10 * 1024,
+        "cgroup_memory_bytes": 5000,
+        "cgroup_swap_bytes": 700,
+        "cgroup_anon_bytes": 4000,
+        "cgroup_file_bytes": 900,
+    }
+
+
+def test_linux_process_memory_leaves_out_what_the_kernel_does_not_show(
+    capacity: tuple[dict[str, str], Path],
+) -> None:
+    _, cgroup = capacity
+    (resources._PROC_ROOT / "self/status").write_text("VmHWM:\t  300 kB\nVmRSS:\t  200 kB\n")
+    # No swap accounting and no memory.stat; an unreadable memory.current is skipped too.
+    (cgroup / "slice/job/memory.current").unlink()
+    (cgroup / "slice/job/memory.current").mkdir()
+    assert resources.process_memory() == {"rss_bytes": 200 * 1024, "rss_peak_bytes": 300 * 1024}
+    # Without a readable cgroup v2 membership the process figures remain.
+    (resources._PROC_ROOT / "self/cgroup").write_text("1:memory:/legacy\n")
+    assert resources.process_memory() == {"rss_bytes": 200 * 1024, "rss_peak_bytes": 300 * 1024}
+
+
+@pytest.mark.parametrize(("platform", "scale"), [("darwin", 1), ("linux", 1024)])
+def test_process_memory_without_proc_takes_the_rusage_peak_in_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, scale: int
+) -> None:
+    monkeypatch.setattr(resources, "_PROC_ROOT", tmp_path / "no-proc")
+    monkeypatch.setattr(resources, "_PLATFORM", platform)
+    usage = (0.0, 0.0, 123_456, *(0,) * 13)
+    monkeypatch.setattr(
+        resources.resource, "getrusage", lambda _who: resources.resource.struct_rusage(usage)
+    )
+    assert resources.process_memory() == {"rss_peak_bytes": 123_456 * scale}

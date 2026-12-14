@@ -37,9 +37,9 @@ def run_cli(*args: str, home: Path) -> subprocess.CompletedProcess[str]:
 
 
 def logical(stdout: str) -> dict[str, object]:
-    """A verify report without the scope, coverage and timing keys the CLI adds to it."""
+    """A verify report without the scope, coverage, timing and memory keys the CLI adds to it."""
     report = json.loads(stdout)
-    for key in ("scope", "scope_fallback", "scoped", "coverage", "phase_seconds"):
+    for key in ("scope", "scope_fallback", "scoped", "coverage", "phase_seconds", "phase_memory"):
         report.pop(key, None)
     return report
 
