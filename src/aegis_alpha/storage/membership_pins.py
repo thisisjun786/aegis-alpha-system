@@ -903,17 +903,32 @@ def _declarations(connection: sqlite3.Connection, body: Record) -> None:
                 _insert(connection, table, row)
 
 
+def _stored(connection: sqlite3.Connection, pin: IdentityPin | UniversePin) -> bytes:
+    """The canonical bytes ``read_membership_pins`` returns for one pin, by the same
+    admission and reconstruction, without building the members nothing here reads."""
+    admitted = _admitted(connection, pin)
+    _admit(admitted.charge)
+    raws = [_reconstruct(connection, part, queries)[1] for part, queries in admitted.parts]
+    return raws[0] if admitted.manifest is None else admitted.manifest
+
+
 def _registered(
     connection: sqlite3.Connection,
     body: Record,
-    raw: bytes,
     pin: IdentityPin | UniversePin,
     created_at_us: int = 0,
+    *,
+    declared: bool = False,
 ) -> None:
+    """Register one v1 document unless its header exists, then read it back by its pin.
+
+    ``declared`` means the caller's open transaction already checked and inserted every
+    row ``body`` declares, as a manifest does for the whole document before its parts.
+    """
     with atomic(connection):
-        exists = _header(connection, pin)
-        if not exists:
-            _declarations(connection, body)
+        if not _header(connection, pin):
+            if not declared:
+                _declarations(connection, body)
             if isinstance(pin, IdentityPin):
                 parent = {"snapshot_id": pin.snapshot_id}
                 _insert(
@@ -930,14 +945,7 @@ def _registered(
                 table = "universe_members"
             for member in _records(body, "members"):
                 _insert(connection, table, {**parent, **member})
-        result = read_membership_pins(
-            connection,
-            pin if isinstance(pin, IdentityPin) else None,
-            pin if isinstance(pin, UniversePin) else None,
-            max_materialization_bytes=_MAX_CHARGE,
-        )
-        verified = result.identity if isinstance(pin, IdentityPin) else result.universe
-        if verified is None or verified.canonical_bytes != raw:
+        if hashlib.sha256(_stored(connection, pin)).hexdigest() != pin.content_hash:
             raise ValueError("membership registration content mismatch")
 
 
@@ -953,8 +961,8 @@ def register_identity_snapshot(
     _integer(created_at_us)
     body, canonical = _payload(raw, expected_file_sha256, identity=True)
     _unreserved(body, identity=True)
-    pin = IdentityPin(cast("str", body["snapshot_id"]), content_sha256(body))
-    _registered(connection, body, canonical, pin, created_at_us)
+    pin = IdentityPin(cast("str", body["snapshot_id"]), hashlib.sha256(canonical).hexdigest())
+    _registered(connection, body, pin, created_at_us)
     return pin
 
 
@@ -964,9 +972,11 @@ def register_universe_version(
     body, canonical = _payload(raw, expected_file_sha256, identity=False)
     _unreserved(body, identity=False)
     pin = UniversePin(
-        cast("str", body["universe_id"]), cast("str", body["version"]), content_sha256(body)
+        cast("str", body["universe_id"]),
+        cast("str", body["version"]),
+        hashlib.sha256(canonical).hexdigest(),
     )
-    _registered(connection, body, canonical, pin)
+    _registered(connection, body, pin)
     return pin
 
 
@@ -1049,8 +1059,10 @@ def _oversized(member: Record, lookups: _Lookups, *, identity: bool) -> str:
     )
 
 
-def chunk_membership(body: Record, *, identity: bool) -> tuple[Record, ...]:
-    """Split one validated whole document into canonical v1 parts, deterministically.
+def chunk_membership(
+    body: Record, *, identity: bool
+) -> tuple[tuple[Record, ...], tuple[IdentityPin | UniversePin, ...]]:
+    """Split one validated whole document into canonical v1 parts and their pins.
 
     Identity members keep their canonical order; universe members are taken source by
     source and in canonical order within a source, because a universe source can carry
@@ -1099,7 +1111,8 @@ def chunk_membership(body: Record, *, identity: bool) -> tuple[Record, ...]:
             raise ValueError(_oversized(row, lookups, identity=identity))
     if len(filled) > 10**_PART_DIGITS:
         raise ValueError("membership document needs more parts than a manifest can name")
-    parts = []
+    parts: list[Record] = []
+    pins: list[IdentityPin | UniversePin] = []
     for index, part in enumerate(filled):
         document: Record = {
             **root,
@@ -1111,18 +1124,19 @@ def chunk_membership(body: Record, *, identity: bool) -> tuple[Record, ...]:
         if identity:
             document["assertions"] = part.assertions
         document = _canonical(document, identity=identity)
-        if len(canonical_json_bytes(document)) != part.size:
+        raw = canonical_json_bytes(document)
+        if len(raw) != part.size:
             raise AssertionError("membership part size disagrees with its accounting")
+        digest = hashlib.sha256(raw).hexdigest()
         parts.append(document)
-    return tuple(parts)
-
-
-def _part_pin(part: Record, *, identity: bool) -> IdentityPin | UniversePin:
-    if identity:
-        return IdentityPin(cast("str", part["snapshot_id"]), content_sha256(part))
-    return UniversePin(
-        cast("str", part["universe_id"]), cast("str", part["version"]), content_sha256(part)
-    )
+        pins.append(
+            IdentityPin(cast("str", document["snapshot_id"]), digest)
+            if identity
+            else UniversePin(
+                cast("str", document["universe_id"]), cast("str", document["version"]), digest
+            )
+        )
+    return tuple(parts), tuple(pins)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1139,8 +1153,7 @@ def plan_membership_manifest(body: Mapping[str, object], *, identity: bool) -> M
     """Validate a whole document and derive its manifest pin and parts; writes nothing."""
     whole = _canonical(dict(body), identity=identity, bounded=False)
     _unreserved(whole, identity=identity)
-    parts = chunk_membership(whole, identity=identity)
-    part_pins = tuple(_part_pin(part, identity=identity) for part in parts)
+    parts, part_pins = chunk_membership(whole, identity=identity)
     if identity:
         unhashed: IdentityPin | UniversePin = IdentityPin(
             cast("str", whole["snapshot_id"]), "0" * 64
@@ -1166,7 +1179,7 @@ def _manifest_registered(
         if not _header(connection, pin):
             _declarations(connection, plan.whole)
             for part, part_pin in zip(plan.parts, plan.part_pins, strict=True):
-                _registered(connection, part, canonical_json_bytes(part), part_pin, created_at_us)
+                _registered(connection, part, part_pin, created_at_us, declared=True)
             if isinstance(pin, IdentityPin):
                 _insert(
                     connection,
@@ -1201,7 +1214,17 @@ def register_identity_manifest(
     retry with the same content returns the same pin and keeps the original creation time.
     """
     _integer(created_at_us)
-    plan = plan_membership_manifest(body, identity=True)
+    return register_identity_plan(
+        connection, plan_membership_manifest(body, identity=True), created_at_us=created_at_us
+    )
+
+
+def register_identity_plan(
+    connection: sqlite3.Connection, plan: MembershipPlan, *, created_at_us: int
+) -> IdentityPin:
+    """Register an identity ``plan_membership_manifest`` already made, as
+    ``register_identity_manifest`` does, without planning the document again."""
+    _integer(created_at_us)
     _manifest_registered(connection, plan, created_at_us)
     return cast("IdentityPin", plan.pin)
 

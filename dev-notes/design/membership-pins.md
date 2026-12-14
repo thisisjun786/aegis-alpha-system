@@ -246,6 +246,8 @@ read_membership_pins(connection, identity_pin: IdentityPin | None,
                      max_materialization_bytes: int) -> VerifiedMemberships
 register_identity_manifest(connection, body: Mapping, *,
                            created_at_us: int) -> IdentityPin
+register_identity_plan(connection, plan: MembershipPlan, *,
+                       created_at_us: int) -> IdentityPin  # a plan already made
 register_universe_manifest(connection, body: Mapping) -> UniversePin
 plan_membership_manifest(body: Mapping, *, identity: bool) -> MembershipPlan
 membership_parts(connection, pin) -> tuple[IdentityPin | UniversePin, ...]

@@ -160,9 +160,39 @@ def test_the_identity_stage_times_each_kr_step_by_its_own_calls(
     report = maintain_identity.advance(ws, apply=True, now_us=2)
     assert cast("dict[str, object]", report["registry"])["inputs"] == {
         "eodhd": 1, "kind": 1, "dart": 0}  # fmt: skip
-    # No US list is linked, so the US build and registration are skipped and absent.
+    # The US lists are found once, with the KR sources. No US list is linked, so the US
+    # build and registration are skipped and absent.
     assert report["step_seconds"] == {"kr_sources": 1.0, "kr_build": 2.0, "kr_register": 4.0,
-                                      "us_sources": 1.0, "snapshot": 8.0}  # fmt: skip
+                                      "us_sources": 0.0, "snapshot": 8.0}  # fmt: skip
+
+
+def test_the_kr_document_is_serialized_once_and_reported_as_its_build_reports_it(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kind = _kind(ws, "2026-09-06")
+    job = eodhd_unit(*eodhd_job([symbol(CODE, isin("710000100"))]))
+    import_unit(ws, job)
+    expected = build_from_workspace(ws, eodhd=[job.content.source_id], kind=[kind["source_id"]])
+    serialize = kr_identity.KrRegistry.raw
+    raws: list[bytes] = []
+
+    def counted(registry: kr_identity.KrRegistry) -> bytes:
+        raws.append(serialize(registry))
+        return raws[-1]
+
+    monkeypatch.setattr(kr_identity.KrRegistry, "raw", counted)
+    registry = cast(
+        "dict[str, object]", maintain_identity.advance(ws, apply=True, now_us=2)["registry"]
+    )
+    assert raws == [serialize(expected)]
+    keys = ("issuers", "instruments", "assertions", "unresolved_count", "withdrawn_count")
+    assert registry == {
+        "inputs": {"eodhd": 1, "kind": 1, "dart": 0},
+        "document_sha256": hashlib.sha256(raws[0]).hexdigest(),
+        **{key: expected.report()[key] for key in keys},
+        "registration": registry["registration"],
+    }
+    assert expected.report()["sha256"] == registry["document_sha256"]
 
 
 def test_legacy_shaped_kind_listings_are_skipped_and_reported(ws: Workspace) -> None:

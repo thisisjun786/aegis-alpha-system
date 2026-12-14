@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from aegis_alpha.data.serialization import canonical_json_bytes, content_sha256
+from aegis_alpha.storage import identity as identity_store
 from aegis_alpha.storage import membership_pins
 from aegis_alpha.storage.identity import (
     identity_document,
@@ -122,6 +123,61 @@ def test_chunked_snapshot_hashes_reproduce(tmp_path: Path, workspace: Workspace)
         == pin.content_hash
     )
     assert show_snapshot(workspace.state, "norgate-master")["created_at_us"] == 5  # noqa: PLR2004 -- first registration time
+
+
+def test_a_snapshot_is_planned_once_per_registration_and_its_contracts_hold(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(membership_pins, "_MAX_BYTES", 4096)
+    registered(workspace, master(30))
+    plan = identity_store.plan_membership_manifest
+    plans: list[str] = []
+
+    def counted(body: dict[str, object], *, identity: bool) -> membership_pins.MembershipPlan:
+        plans.append(cast("str", body["snapshot_id"]))
+        return plan(body, identity=identity)
+
+    for owner in (identity_store, membership_pins):
+        monkeypatch.setattr(owner, "plan_membership_manifest", counted)
+    first = snapshot_identities(workspace.state, "m", created_at_us=1, apply=True)
+    assert plans == ["m"]
+    pin = IdentityPin("m", cast("str", first["content_hash"]))
+    assert len(membership_parts(workspace.state, pin)) > 1
+    assert read(workspace, pin).canonical_bytes == membership_pins._manifest_bytes(  # noqa: SLF001 -- the manifest its parts make
+        pin, membership_parts(workspace.state, pin)
+    )
+    # A retry with the same content plans once more, keeps the pin and the first time.
+    assert snapshot_identities(workspace.state, "m", created_at_us=2, apply=True) == first
+    assert plans == ["m", "m"]
+    assert show_snapshot(workspace.state, "m")["created_at_us"] == 1
+    # Other content under the same name is refused, and nothing of it is stored.
+    registered(
+        workspace,
+        document(
+            instruments=[instrument("999")],
+            assertions=[assertion("999", namespace="norgate_assetid")],
+        ),
+    )
+    with pytest.raises(ValueError, match="pin mismatch"):
+        snapshot_identities(workspace.state, "m", created_at_us=3, apply=True)
+    # A stored part that disagrees with the plan refuses the whole manifest.
+    with atomic(workspace.state):
+        workspace.state.execute(
+            "INSERT INTO identity_snapshots VALUES (?,?,1)",
+            (membership_pins.part_name("n", 1), "0" * 64),
+        )
+    with pytest.raises(ValueError, match="pin mismatch"):
+        snapshot_identities(workspace.state, "n", created_at_us=3, apply=True)
+    stored = [
+        tuple(row)
+        for row in workspace.state.execute(
+            "SELECT snapshot_id FROM identity_snapshots WHERE snapshot_id LIKE 'n%' "
+            "UNION ALL SELECT DISTINCT snapshot_id FROM identity_snapshot_members "
+            "WHERE snapshot_id LIKE 'n%'"
+        )
+    ]
+    assert stored == [(membership_pins.part_name("n", 1),)]
+    assert plans == ["m", "m", "m", "n"]
 
 
 def test_snapshot_projects_correction_knowledge(workspace: Workspace) -> None:
@@ -361,7 +417,7 @@ def test_v1_documents_named_like_parts_stay_readable(workspace: Workspace) -> No
         canonical = membership_pins._canonical(body, identity=True)  # noqa: SLF001 -- legacy store
         pin = IdentityPin(name, content_sha256(canonical))
         membership_pins._registered(  # noqa: SLF001 -- legacy store
-            workspace.state, canonical, canonical_json_bytes(canonical), pin, 1
+            workspace.state, canonical, pin, 1
         )
         pins.append((pin, members))
     for pin, members in pins:
@@ -471,7 +527,7 @@ def test_cross_part_overlap_is_rejected(
         canonical = membership_pins._canonical(body, identity=True)  # noqa: SLF001 -- crafted store
         part_pin = IdentityPin(cast("str", canonical["snapshot_id"]), content_sha256(canonical))
         membership_pins._registered(  # noqa: SLF001 -- crafted store
-            workspace.state, canonical, canonical_json_bytes(canonical), part_pin, 1
+            workspace.state, canonical, part_pin, 1
         )
         pins.append(part_pin)
     manifest = membership_pins._manifest_bytes(IdentityPin("x", "0" * 64), pins)  # noqa: SLF001 -- crafted store

@@ -900,8 +900,9 @@ def test_the_reports_time_each_planned_source_and_each_identity_step(
             patched.setattr(owner, name, clock.charging(seconds, getattr(owner, name)))
         advanced = maintain_identity.advance(ws, apply=True, now_us=_now())
     # Each step holds the time of its own calls. No KR source is new, so the KR build and
-    # registration are skipped and absent; the KR step reads the US lists to leave them out.
-    assert advanced["step_seconds"] == {"kr_sources": 1.0, "us_sources": 1.0, "us_build": 2.0,
+    # registration are skipped and absent; the KR step reads the US lists once, to leave
+    # them out, and the US step reuses them.
+    assert advanced["step_seconds"] == {"kr_sources": 1.0, "us_sources": 0.0, "us_build": 2.0,
                                         "us_register": 4.0, "snapshot": 8.0}  # fmt: skip
     snapshot = cast("dict[str, str]", advanced["snapshot"])
     covered = promote_datasets(ws, apply=True, now_us=20, routes=[ROUTE], identity=snapshot)
