@@ -1926,7 +1926,9 @@ generation과 그 원천의 `maintain_source@1` 기록은 그대로다. route가
 행마다 하므로 값이 나쁜 행(받는 행이든 다른 사유로 보류된 행이든)이 섞여도 같은 테이블의 유효한 행은 승격된다.
 보류 사유별 행 수는 단계 보고의 `source_outcomes`(generation manifest와 빈 delta의 `promotion_coverage@1`에도
 같은 값)에 남는다. 받는 행이 없는 US 테이블(모든 행이 `@2`가 남기는 사유)은 승격하지 않고 `unmapped`에
-dataset별 테이블 수로 남는다. KR route는 `@1` 그대로이고, 받는 행이 아닌 다른 사유 행이 섞인 KR 테이블은
+dataset별 테이블 수로 남는다. 읽는 route가 없는 US 분할·배당의 보류 테이블(행의 `exchange`가 `US`)과 FX 보류
+테이블도 `unmapped`에 남는다. FX 보류 행은 통화쌍을 담지 않으므로 수집하는 FX dataset인 `fx.usdkrw.eodhd`로
+센다(DV-652). KR route는 `@1` 그대로이고, 받는 행이 아닌 다른 사유 행이 섞인 KR 테이블은
 `mixed`로 건너뛴다(`@1`은 행을 남길 수 없다).
 
 **보고와 종료 코드.** 실행 보고(`aas-maintain-report-v1`)는 단계마다의 결과, 실패한 단계, 멈춘 공급자를 담고
@@ -3530,3 +3532,4 @@ checksum은 테스트에 기록된 값으로 고정된다.
 | DV-649 | 유지보수 보고의 `outcome_classes`는 kind에도 같은 키로 그 단계의 수를 싣고, `transient` KIND 목록(5xx·429·310·답 없음)은 KIND를 멈춘 공급자로 만들지 않아 종료 코드가 0이다 | `tests/application/test_maintain.py::test_a_transient_kind_failure_is_counted_and_does_not_stop_the_run` | 구현 |
 | DV-650 | `failed` KIND 목록(403·400·404, 상장법인목록 표가 아닌 답)은 KIND를 `stopped_providers`에 넣고 유지보수 종료 코드 1을 낸다 | `tests/application/test_maintain.py::test_a_failed_kind_answer_is_counted_and_stops_kind` | 구현 |
 | DV-651 | Qveris 보고의 `warnings.by_dataset`은 `market:dataset`마다 최상위와 같은 모양(`asks`, `decisions`, `held_rows`, `unjudged`, `by_reason`)으로 경고 묻기를 세고, 최상위 값은 그대로다 | `tests/application/test_maintain_qveris.py::test_warnings_are_counted_per_dataset_and_their_totals_are_unchanged` | 구현 |
+| DV-652 | 읽는 route가 없는 US 분할·배당 보류 테이블과 FX 보류 테이블은 승격되지 않고 `unmapped`에 dataset별 테이블 수로 남으며, KR 보류 route가 읽는 KR 테이블은 세지 않는다 | `tests/storage/test_qveris_actions.py::test_held_us_action_and_fx_tables_no_route_reads_are_reported_unmapped` | 구현 |
