@@ -95,12 +95,19 @@ def test_serial_group_is_one_shard_unit() -> None:
 
 
 def test_parallel_shards_balance_wall_time_instead_of_summed_seconds() -> None:
-    # A 10-second file pins one runner for 10s. Two 6-second files fit on the
-    # other runner's two workers; adding a 4-second file there gives 10s as well.
-    weights = dict(zip("abcd", (10, 6, 6, 4), strict=True))
+    # With two workers a 10-second file holds its runner for 10 s while two 6-second files
+    # finish in 6 s side by side on the other runner.
+    weights = dict(zip("abc", (10, 6, 6), strict=True))
     counts = dict.fromkeys(weights, 1)
-    assert partition(counts, weights, 2, workers=2) == [["a"], ["b", "c", "d"]]
-    assert partition(counts, weights, 2, workers=1) == [["a", "d"], ["b", "c"]]
+    assert partition(counts, weights, 2, workers=2) == [["a"], ["b", "c"]]
+
+
+def test_the_runner_of_the_longest_file_also_takes_work_below_its_bound() -> None:
+    # The 10-second file sets the 10 s bound; its runner's idle worker takes a file too
+    # instead of leaving the other runner all the rest.
+    weights = dict(zip("abcde", (10, 4, 4, 4, 4), strict=True))
+    counts = dict.fromkeys(weights, 1)
+    assert partition(counts, weights, 2, workers=2) == [["a", "e"], ["b", "c", "d"]]
 
 
 def test_overlapping_groups_keep_every_file_whole() -> None:
@@ -315,12 +322,25 @@ def test_shard_durations_merge_into_the_weight_table(tmp_path: Path) -> None:
     }
 
 
-def test_merge_refuses_a_file_measured_by_two_shards(tmp_path: Path) -> None:
-    first, second = tmp_path / "durations-1.json", tmp_path / "durations-2.json"
-    first.write_text(json.dumps({"tests/a/test_a.py": 1.0}))
-    second.write_text(json.dumps({"tests/a/test_a.py": 2.0}))
-    with pytest.raises(ValueError, match="more than one shard"):
-        merge([first, second])
+def test_merge_takes_the_median_of_a_file_measured_by_several_runs(tmp_path: Path) -> None:
+    # Every shard runs on its own runner; the median keeps one slow runner out of the table.
+    runs = [tmp_path / f"run-{index}.json" for index in range(3)]
+    for path, seconds in zip(runs, (1.0, 9.0, 2.0), strict=True):
+        path.write_text(json.dumps({"tests/a/test_a.py": seconds}))
+    (tmp_path / "other.json").write_text(json.dumps({"tests/b/test_b.py": 4.0}))
+    assert merge([*runs, tmp_path / "other.json"]) == {
+        "tests/a/test_a.py": 2.0,
+        "tests/b/test_b.py": 4.0,
+    }
+
+
+def test_merge_prefers_runs_where_a_file_shared_its_runner(tmp_path: Path) -> None:
+    # A shard of one file had the runner to itself; it ran faster than it would beside others.
+    alone, shared = tmp_path / "alone.json", tmp_path / "shared.json"
+    alone.write_text(json.dumps({"tests/a/test_a.py": 1.0}))
+    shared.write_text(json.dumps({"tests/a/test_a.py": 3.0, "tests/b/test_b.py": 1.0}))
+    assert merge([alone, shared]) == {"tests/a/test_a.py": 3.0, "tests/b/test_b.py": 1.0}
+    assert merge([alone]) == {"tests/a/test_a.py": 1.0}
 
 
 def test_merge_validates_each_input(tmp_path: Path) -> None:

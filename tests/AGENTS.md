@@ -58,8 +58,9 @@ The root `conftest.py` owns network, home, data-root and disposable DB isolation
   their children and exercise the unchanged production lease. `conftest.py` still fails a
   test that enters `QverisStore` outside the group. Nested scheduling probes use generated
   files under `tmp_path`; the concurrent-account probe starts isolated pytest processes.
-  Under xdist a grouped test's reported node ID ends in `@<group>`. `AAS_TEST_WORKERS=0` runs
-  serially.
+  Under xdist a grouped test's reported node ID ends in `@<group>`. A free worker takes the
+  file or group with the longest estimated time left (`shard_weights.json`), not the one with
+  the most tests, so a long file never starts last. `AAS_TEST_WORKERS=0` runs serially.
   xdist puts `tmp_path` one directory deeper (`popen-gwN/`), so bind an `AF_UNIX` socket by
   a name relative to its directory rather than by its 107-byte-limited absolute path.
 - **Fast local loop.** `uv run --no-sync pytest -n auto --dist loadgroup -m 'not database'
@@ -71,18 +72,20 @@ The root `conftest.py` owns network, home, data-root and disposable DB isolation
   adds `--test-shard INDEX/COUNT`. After marker selection it balances whole test files over the
   shards by the measured seconds in `shard_weights.json`. Files sharing an xdist group form
   one indivisible shard unit, including transitive groups through a shared file. Longest
-  units go first, minimizing estimated wall time `max(total / workers, longest unit)`;
-  ties use total work and shard index. All shards of one job must use the same worker count
+  units go first, minimizing estimated wall time `max(total / workers, longest unit)`.
+  Below the bound no partition can beat (the longest unit, or the average load), a unit
+  goes to the least-loaded shard, so the runner of the longest file still fills its other
+  workers; ties use total work and shard index. All shards of one job must use the same worker count
   (CI pins four on Linux and three on macOS); serial runs use one. A file the table lacks is estimated from its test count at
-  the table's mean rate. The current table comes from all four artifacts of CI run
-  [38603653880](https://github.com/thisisjun786/aegis-alpha-system/actions/runs/38603653880),
-  measured with four workers per runner. Every CI `tests` shard publishes the seconds it
-  measured as the `test-durations-<INDEX>` artifact; when shard durations drift apart, refresh
-  the table from one run's artifacts with `python -m tests.sharding merge durations-*.json`
+  the table's mean rate. Every CI `tests` shard publishes the seconds it measured, with four
+  workers per runner, as the `test-durations-<INDEX>` artifact. Each shard runs on its own
+  runner and runner speed varies by tens of percent, so refresh the table from several runs:
+  `python -m tests.sharding merge run-*/durations-*.json` keeps the median of each file
   (it refuses inputs that leave out a weighed file the `-m "not database"` lane still runs,
-  such as a missing shard; a deleted, renamed or wholly `database`-marked file leaves the table),
-  or locally from an unsharded `-m "not database"` run with
-  `--test-durations-out tests/shard_weights.json`.
+  such as a missing shard; a deleted, renamed or wholly `database`-marked file leaves the table).
+  A shard that ran a single file gave it the whole runner, so that measurement counts only
+  when no shared run measured the file. An unsharded local `-m "not database"` run with
+  `--test-durations-out tests/shard_weights.json` also writes the table.
 
 ## ANTI-PATTERNS
 - **Never touch the network.** The autouse `block_network` fixture replaces
