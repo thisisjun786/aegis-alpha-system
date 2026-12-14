@@ -14,6 +14,7 @@ import pytest
 from aegis_alpha.data.qveris_store import QverisStore
 from tests.scheduling import scope_of
 from tests.serial import QVERIS_LEASE_GROUP
+from tests.sharding import load_weights
 
 _ROOT = Path(__file__).resolve().parents[2]
 # Synthetic files only: a probe over real test files would take their host-wide resources
@@ -21,6 +22,50 @@ _ROOT = Path(__file__).resolve().parents[2]
 _GROUPED = ("test_grouped_a.py", "test_grouped_b.py")
 _WHOLE = ("test_whole_a.py", "test_whole_b.py")
 _TESTS_PER_FILE = 8
+_PASSED = re.compile(r"^\[(gw\d+)\] \[[ \d]+%\] PASSED (\S+)", re.MULTILINE)
+
+
+def _cases(count: int) -> str:
+    return "".join(f"\n\ndef test_{index}() -> None:\n    pass\n" for index in range(count))
+
+
+def _run_probe(probe: Path, workers: int, *files: str) -> list[tuple[str, str]]:
+    """(worker, node ID) of each passed test, in the order the run reported them."""
+    (probe / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    environment = {key: value for key, value in os.environ.items() if key != "PYTEST_ADDOPTS"}
+    environment["PYTHONPATH"] = os.pathsep.join(
+        filter(None, (os.fspath(_ROOT), environment.get("PYTHONPATH")))
+    )
+    result = subprocess.run(  # noqa: S603 -- fixed pytest argv against generated files
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-v",
+            "-c",
+            "pytest.ini",
+            f"--rootdir={probe}",
+            "--import-mode=importlib",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "tests.scheduling",
+            "-n",
+            str(workers),
+            "--dist",
+            "loadgroup",
+            f"--basetemp={probe.parent / 'inner'}",
+            *files,
+        ],
+        cwd=probe,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return _PASSED.findall(result.stdout)
 
 
 @pytest.mark.parametrize(
@@ -40,57 +85,37 @@ def test_scope_is_the_group_when_marked_and_the_file_otherwise(nodeid: str, scop
 def test_workers_take_whole_files_and_whole_groups(tmp_path: Path) -> None:
     probe = tmp_path / "probe"
     probe.mkdir()
-    (probe / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-    cases = "".join(
-        f"\n\ndef test_{index}() -> None:\n    pass\n" for index in range(_TESTS_PER_FILE)
-    )
     for name in _GROUPED:
         mark = 'import pytest\n\npytestmark = pytest.mark.xdist_group("probe")\n'
-        (probe / name).write_text(mark + cases, encoding="utf-8")
+        (probe / name).write_text(mark + _cases(_TESTS_PER_FILE), encoding="utf-8")
     for name in _WHOLE:
-        (probe / name).write_text(cases, encoding="utf-8")
-    environment = {key: value for key, value in os.environ.items() if key != "PYTEST_ADDOPTS"}
-    environment["PYTHONPATH"] = os.pathsep.join(
-        filter(None, (os.fspath(_ROOT), environment.get("PYTHONPATH")))
-    )
-    result = subprocess.run(  # noqa: S603 -- fixed pytest argv against generated files
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-v",
-            "-c",
-            "pytest.ini",
-            f"--rootdir={probe}",
-            "-p",
-            "no:cacheprovider",
-            "-p",
-            "tests.scheduling",
-            "-n",
-            "4",
-            "--dist",
-            "loadgroup",
-            f"--basetemp={tmp_path / 'inner'}",
-            *_GROUPED,
-            *_WHOLE,
-        ],
-        cwd=probe,
-        env=environment,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+        (probe / name).write_text(_cases(_TESTS_PER_FILE), encoding="utf-8")
+    nodeids = _run_probe(probe, 4, *_GROUPED, *_WHOLE)
     workers: defaultdict[str, set[str]] = defaultdict(set)
-    passed = re.compile(r"^\[(gw\d+)\] \[[ \d]+%\] PASSED (\S+)", re.MULTILINE)
-    nodeids = passed.findall(result.stdout)
-    assert len(nodeids) == _TESTS_PER_FILE * len((*_GROUPED, *_WHOLE)), result.stdout
+    assert len(nodeids) == _TESTS_PER_FILE * len((*_GROUPED, *_WHOLE)), nodeids
     for worker, nodeid in nodeids:
         workers[nodeid.split("::", 1)[0]].add(worker)
     assert set(workers) == {*_GROUPED, *_WHOLE}
     assert all(len(found) == 1 for found in workers.values()), workers
     assert workers[_GROUPED[0]] == workers[_GROUPED[1]]
+
+
+def test_a_worker_starts_the_longest_measured_file_before_a_file_with_more_tests(
+    tmp_path: Path,
+) -> None:
+    # xdist alone would start the file with more tests; the weight table says the other one
+    # takes longer. Generated files at two weighed paths stand in for the real ones.
+    weights = load_weights()
+    heavy = max(weights, key=weights.__getitem__)
+    light = min(weights, key=weights.__getitem__)
+    probe = tmp_path / "probe"
+    for name, count in ((heavy, 1), (light, _TESTS_PER_FILE)):
+        (probe / name).parent.mkdir(parents=True, exist_ok=True)
+        (probe / name).write_text(_cases(count), encoding="utf-8")
+    nodeids = _run_probe(probe, 1, light, heavy)
+    assert [nodeid.split("::", 1)[0] for _, nodeid in nodeids] == [heavy] + [light] * (
+        _TESTS_PER_FILE
+    )
 
 
 def test_a_test_outside_the_lease_group_cannot_take_the_qveris_lease(tmp_path: Path) -> None:

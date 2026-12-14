@@ -10,10 +10,11 @@ xdist wall time using the measured seconds in ``shard_weights.json`` and the wor
 count (which must match across all shards). A file the
 table does not list is estimated from its item count at the table's mean
 seconds per test, so a new file needs no table edit to be scheduled. Refresh the
-table with ``--test-durations-out`` from an unsharded run of the same lane, or join
-the per-shard files every CI ``tests`` job publishes::
+table from the per-shard files every CI ``tests`` job publishes. Each shard runs on its
+own runner and runner speed varies, so join several runs; a file measured more than
+once gets its median::
 
-    python -m tests.sharding merge durations-1.json durations-2.json ...
+    python -m tests.sharding merge run-*/durations-*.json
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import subprocess
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
+from statistics import median
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -90,14 +92,12 @@ def write_seconds(path: Path, seconds: Mapping[str, float]) -> None:
 
 
 def merge(paths: Iterable[Path]) -> dict[str, float]:
-    """Join per-shard duration tables; shards are disjoint, so a file appears once."""
-    merged: dict[str, float] = {}
+    """Join per-shard duration tables, taking the median of a file measured by several runs."""
+    measured: defaultdict[str, list[float]] = defaultdict(list)
     for path in paths:
         for name, seconds in read_seconds(path).items():
-            if name in merged:
-                raise ValueError(f"test file measured by more than one shard: {name}")
-            merged[name] = seconds
-    return merged
+            measured[name].append(seconds)
+    return {name: median(seconds) for name, seconds in measured.items()}
 
 
 def estimates(counts: Mapping[str, int], weights: Mapping[str, int]) -> dict[str, int]:
@@ -110,6 +110,18 @@ def estimates(counts: Mapping[str, int], weights: Mapping[str, int]) -> dict[str
         else _DEFAULT_TEST_MILLISECONDS
     )
     return {name: weights.get(name, counts[name] * per_test) for name in counts}
+
+
+def scope_estimates(nodeids: Iterable[str], weights: Mapping[str, int]) -> dict[str, int]:
+    """Milliseconds per xdist scope, sharing each file's estimate equally among its tests."""
+    nodeids = tuple(nodeids)
+    counts = Counter(file_of(nodeid) for nodeid in nodeids)
+    cost = estimates(counts, weights)
+    scopes: defaultdict[str, int] = defaultdict(int)
+    for nodeid in nodeids:
+        name = file_of(nodeid)
+        scopes[scope_of(nodeid)] += cost[name] // counts[name]
+    return dict(scopes)
 
 
 def partition(
@@ -346,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(
                 f"the inputs measure none of {len(unmeasured)} weighed test files the "
                 f'-m "{_LANE_SELECTION}" lane still runs, such as {min(unmeasured)}; '
-                "pass every shard's durations from one run"
+                "pass every shard's durations of each run"
             )
     write_seconds(arguments.out, merged)
     return 0

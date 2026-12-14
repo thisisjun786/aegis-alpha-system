@@ -315,12 +315,16 @@ def test_shard_durations_merge_into_the_weight_table(tmp_path: Path) -> None:
     }
 
 
-def test_merge_refuses_a_file_measured_by_two_shards(tmp_path: Path) -> None:
-    first, second = tmp_path / "durations-1.json", tmp_path / "durations-2.json"
-    first.write_text(json.dumps({"tests/a/test_a.py": 1.0}))
-    second.write_text(json.dumps({"tests/a/test_a.py": 2.0}))
-    with pytest.raises(ValueError, match="more than one shard"):
-        merge([first, second])
+def test_merge_takes_the_median_of_a_file_measured_by_several_runs(tmp_path: Path) -> None:
+    # Every shard runs on its own runner; the median keeps one slow runner out of the table.
+    runs = [tmp_path / f"run-{index}.json" for index in range(3)]
+    for path, seconds in zip(runs, (1.0, 9.0, 2.0), strict=True):
+        path.write_text(json.dumps({"tests/a/test_a.py": seconds}))
+    (tmp_path / "other.json").write_text(json.dumps({"tests/b/test_b.py": 4.0}))
+    assert merge([*runs, tmp_path / "other.json"]) == {
+        "tests/a/test_a.py": 2.0,
+        "tests/b/test_b.py": 4.0,
+    }
 
 
 def test_merge_validates_each_input(tmp_path: Path) -> None:
