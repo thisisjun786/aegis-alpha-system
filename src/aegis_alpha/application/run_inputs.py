@@ -9,7 +9,7 @@ from aegis_alpha.application.research_run import parse_declared_request
 from aegis_alpha.application.run_staging import admit, json_object, json_text
 from aegis_alpha.engine.codec import decode_json
 from aegis_alpha.json_memory import json_bytes_memory
-from aegis_alpha.storage.bulk_generation import verify_generation_bulk
+from aegis_alpha.storage.bulk_generation import verify_generations_deep
 from aegis_alpha.storage.input_pins import DefinitionPin, read_definition, read_head_binding
 from aegis_alpha.storage.market import marker_for
 from aegis_alpha.storage.market_inputs import (
@@ -25,6 +25,7 @@ from aegis_alpha.storage.strategies import load_strategy
 if TYPE_CHECKING:
     from aegis_alpha.compute_resources import ComputeBudget
     from aegis_alpha.storage.read_heads import HeadBinding
+    from aegis_alpha.storage.source_reader import SourcePin
     from aegis_alpha.storage.workspace import Workspace
 
 
@@ -86,6 +87,9 @@ def verify_run_inputs(workspace: Workspace, raw: bytes, *, budget: ComputeBudget
             ),
             budget=budget,
         )
+    # Observations of one panel share its upstream source pin, so its table digest is
+    # checked once for every observation pin rather than once per pin.
+    resolved: set[SourcePin] = set()
     for observation in declaration.observations:
         load_pinned_observations(
             workspace,
@@ -97,6 +101,7 @@ def verify_run_inputs(workspace: Workspace, raw: bytes, *, budget: ComputeBudget
                 observation.manifest_hash,
             ),
             budget=budget,
+            resolved=resolved,
         )
     bindings = [grant.binding for grant in declaration.macro]
     if declaration.prices is not None:
@@ -105,15 +110,23 @@ def verify_run_inputs(workspace: Workspace, raw: bytes, *, budget: ComputeBudget
         bindings.append(grant.binding)
         if grant.prices is not None:
             bindings.append(grant.prices)
+    _verify_heads(workspace, bindings, budget)
+
+
+def _verify_heads(workspace: Workspace, bindings: list[HeadBinding], budget: ComputeBudget) -> None:
+    """Verify retained provenance and every actual delta, not only marker identities.
+
+    Every pin is checked against its marker, catalog and provenance. Cutover pins and
+    bindings that share a chain share its ancestors, so each distinct delta is rehashed
+    once for the whole request rather than once per pin.
+    """
     for binding in bindings:
-        _verify_head(workspace, binding, budget)
-
-
-def _verify_head(workspace: Workspace, binding: HeadBinding, budget: ComputeBudget) -> None:
-    """Verify retained provenance and every actual delta, not only marker identities."""
-    verify_head_binding(workspace, binding, budget=budget)
-    for item in binding.pins:
-        verify_generation_bulk(workspace.market, item.pin.generation_id, budget=budget, deep=True)
+        verify_head_binding(workspace, binding, budget=budget)
+    verify_generations_deep(
+        workspace.market,
+        [item.pin.generation_id for binding in bindings for item in binding.pins],
+        budget=budget,
+    )
 
 
 def _derived_publications(
@@ -159,12 +172,11 @@ def _strict_publications(
     bindings = body["bindings"]
     if not isinstance(bindings, list):
         raise TypeError("bindings must be an array")
+    heads: list[HeadBinding] = []
     for item in bindings:
         binding = json_object(item, "binding")
         if binding["ref_kind"] == "heads":
-            _verify_head(
-                workspace, read_head_binding(workspace, json_text(binding["hash"], "hash")), budget
-            )
+            heads.append(read_head_binding(workspace, json_text(binding["hash"], "hash")))
             continue
         if binding["ref_kind"] == "derived":
             _derived_publications(workspace, binding, budget)
@@ -193,3 +205,4 @@ def _strict_publications(
             load_pinned_proxy(workspace, pin, budget=budget)
         else:
             verify_sealed_publication(workspace, pin.generation_id, budget=budget)
+    _verify_heads(workspace, heads, budget)
