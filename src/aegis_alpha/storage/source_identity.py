@@ -430,16 +430,21 @@ def verify_link(  # noqa: PLR0913 -- one commit's marker fields, intent and scop
     the marker's ``source_sha256`` and manifest ``metadata`` it read, so nothing is read
     or decoded again. Returns whether the commit is linked. A completed content commit
     must be linked and keep its ID document in raw; ``rehash_document=False`` (a scoped
-    verification of a commit it proved old) skips only rehashing that document. An
-    explicit-ID commit may stay unlinked until ``source_link`` backfills it. Original
-    file bytes are re-hashed by the workspace verifier, which reads every
-    ``source_files`` row; this check covers the link rows themselves.
+    verification of a commit it proved old) checks that document's presence and size
+    without rehashing it. An explicit-ID commit may stay unlinked until ``source_link``
+    backfills it. Original file bytes are re-hashed by the workspace verifier, which
+    reads every ``source_files`` row; this check covers the link rows themselves.
     """
     recorded = _recorded(workspace, LINK_PREFIX + source_id)
     content = content_of(source_id, source_sha256, metadata)
     if content is not None:
         document = SourceFile(content.sha256, len(content.document()))
-        if rehash_document and _raw_status(workspace, document) is not None:
+        missing = (
+            _raw_status(workspace, document) is not None
+            if rehash_document
+            else _raw_size(workspace, document.sha256) != document.size_bytes
+        )
+        if missing:
             raise ValueError(f"content source {source_id} lacks its ID document in raw")
         if recorded is None:
             raise ValueError(f"content source {source_id} lacks its link; run aas db recover")

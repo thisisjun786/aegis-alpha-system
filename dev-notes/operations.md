@@ -637,7 +637,7 @@ compact는 새로 쓴 루트를 항상 deep으로 검증한다.
 | 멤버십·전략·문서·run·catalog | 모두 | 모두 |
 | 승격·봉인 chain | 모든 leaf | 새 generation을 포함한 chain만, 나머지는 chain만 걷는다 |
 | 시장 행 감사 | 전체 | core catalog, 모든 marker의 도메인, 모든 flag의 marker는 그대로. 행은 새 generation의 행 수·다른 도메인 행·flag만 (도메인 전체 감사와 `--deep` 중복 감사는 전체 검증만) |
-| 원천 테이블 | 모든 원천 | 새 원천의 테이블과 content ID 문서만. 모든 marker의 intent·은퇴·link 행은 검사 |
+| 원천 테이블 | 모든 원천 | 새 원천의 테이블과 content ID 문서 재해싱만. 모든 marker의 intent·은퇴·link 행과 ID 문서의 존재·크기는 검사 |
 | raw 파일 | 모든 `source_files` | 새 snapshot의 파일만 |
 
 이전 보고에서 `coverage`를 쓸 수 없는 이유(`scope_fallback`): `no_previous_report`(파일 없음·읽을 수 없음·1 MiB 초과),

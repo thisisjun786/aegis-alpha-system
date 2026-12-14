@@ -27,8 +27,6 @@ from aegis_alpha.storage.source_library_digest import BATCH_ROWS, arrow_digest, 
 from aegis_alpha.storage.state import complete_operation, get_operation, prepare_operation
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     import duckdb
     import pyarrow as pa
 
@@ -814,34 +812,34 @@ class _Verified:
     linked: bool
 
 
-def _marker_chunks(
-    conn: sqlite3.Connection | duckdb.DuckDBPyConnection,
-    markers: list[tuple[int, int]],
-    cap: int,
-) -> Iterator[tuple[list[tuple[Any, ...]], int]]:
-    """Read the admitted markers in rowid order, a run of them per statement.
+def _marker_runs(markers: list[tuple[int, int]], cap: int) -> list[list[tuple[int, int]]]:
+    """Split the admitted markers, in rowid order, into runs read one statement each.
 
     A run holds at most ``_CHUNK_ROWS`` markers whose charges together stay within
-    ``cap``; a marker charged more than ``cap`` is read alone. Yields each run's rows
-    with their charge. Every run is one range of rowids, and a range that no longer
-    holds exactly the admitted markers is refused.
+    ``cap``; a marker charged more than ``cap`` is a run alone.
     """
-    start = 0
-    while start < len(markers):
-        end, charge = start + 1, markers[start][1]
-        while end < len(markers) and end - start < _CHUNK_ROWS and charge + markers[end][1] <= cap:
-            charge += markers[end][1]
-            end += 1
-        run = markers[start:end]
-        rows = conn.execute(
-            "SELECT rowid,source_id,operation_id,request_hash,source_sha256,manifest_json "
-            "FROM source_library_commits WHERE rowid BETWEEN ? AND ? ORDER BY rowid",
-            [run[0][0], run[-1][0]],
-        ).fetchall()
-        if [int(row[0]) for row in rows] != [rowid for rowid, _ in run]:
-            raise ValueError("source library markers changed during verification")
-        yield [tuple(row[1:]) for row in rows], charge
-        start = end
+    runs: list[list[tuple[int, int]]] = []
+    for marker in markers:
+        run = runs[-1] if runs else None
+        if run is None or len(run) >= _CHUNK_ROWS or sum(cost for _, cost in run) + marker[1] > cap:
+            runs.append([marker])
+        else:
+            run.append(marker)
+    return runs
+
+
+def _read_run(
+    conn: sqlite3.Connection | duckdb.DuckDBPyConnection, run: list[tuple[int, int]]
+) -> list[tuple[Any, ...]]:
+    """One run's markers by their rowid range; a range holding others is refused."""
+    rows = conn.execute(
+        "SELECT rowid,source_id,operation_id,request_hash,source_sha256,manifest_json "
+        "FROM source_library_commits WHERE rowid BETWEEN ? AND ? ORDER BY rowid",
+        [run[0][0], run[-1][0]],
+    ).fetchall()
+    if [int(row[0]) for row in rows] != [rowid for rowid, _ in run]:
+        raise ValueError("source library markers changed during verification")
+    return [tuple(row[1:]) for row in rows]
 
 
 def _verify_marker(  # noqa: PLR0913 -- one marker's store, allowance and lookups
@@ -873,7 +871,8 @@ def _verify_marker(  # noqa: PLR0913 -- one marker's store, allowance and lookup
     ) != ("source_import", row[2], row[0], row[3]):
         raise ValueError("source marker/intent mismatch")
     source_id = str(row[0])
-    manifest = json.loads(row[4])
+    # As every reader decodes it: a manifest stored as anything but text never parses.
+    manifest = json.loads(str(row[4]))
     scoped = only is None or source_id in only
     counted: tuple[int, int] | None = None
     if (record := retired.get(source_id)) is not None:
@@ -939,7 +938,9 @@ def verify_sources(  # noqa: C901 -- live and retired commits under one admissio
     retired_seen: dict[str, int] = {}
     for kind, conn in connections.items():
         present = None if deep else _table_names(conn)
-        for rows, charge in _marker_chunks(conn, markers[kind], remaining // _CHUNK_SHARE):
+        for run in _marker_runs(markers[kind], remaining // _CHUNK_SHARE):
+            charge = sum(cost for _, cost in run)
+            rows = _read_run(conn, run)
             for row in rows:
                 verified = _verify_marker(
                     workspace,
@@ -950,6 +951,9 @@ def verify_sources(  # noqa: C901 -- live and retired commits under one admissio
                     present=present,
                     only=only,
                 )
+                # One ID names one commit: importers refuse an ID any store holds.
+                if verified.source_id in marked:
+                    raise ValueError("source ID is committed in more than one store")
                 marked.add(verified.source_id)
                 linked += verified.linked
                 if verified.retired_rows is not None:
@@ -958,6 +962,8 @@ def verify_sources(  # noqa: C901 -- live and retired commits under one admissio
                     sources += 1
                     tables += verified.counted[0]
                     total += verified.counted[1]
+            # Released before the next run is read, so one run is live at a time.
+            del rows
     for row in workspace.state.execute(
         "SELECT target_id FROM storage_operations WHERE kind='source_import' AND phase='COMPLETED'"
     ):

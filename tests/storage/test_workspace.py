@@ -472,3 +472,30 @@ def test_read_only_reopen_refuses_a_changed_store_identity(
                 workspace.reopen_read_only_market()
     with pytest.raises(ValueError, match="store identity/schema mismatch"), open_workspace(home):
         pytest.fail("rewritten store admitted")
+
+
+def test_read_only_reopen_starts_at_the_closed_handles_limits(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    initialize(home)
+    with open_workspace(home) as workspace:
+        workspace.market.execute("SET threads = 1")
+        workspace.market.execute("SET memory_limit = '64MB'")
+        workspace.reopen_read_only_market()
+        settings = workspace.market.execute(_SETTINGS).fetchone()
+        assert settings is not None
+        assert settings[0] == 1
+        assert settings[1] <= 64 * 1024 * 1024
+
+
+def test_read_only_reopen_compares_the_file_with_its_admission(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    initialize(home)
+    with open_workspace(home) as workspace:
+        original = workspace.market
+        admitted = workspace.paths.market.stat()
+        # Same inode, same store; only its times moved after admission.
+        os.utime(workspace.paths.market, ns=(admitted.st_atime_ns, admitted.st_mtime_ns + 1))
+        with pytest.raises(ValueError, match="market file changed"):
+            workspace.reopen_read_only_market()
+        assert workspace.market is original
+        assert original.execute("SELECT count(*) FROM store_info").fetchone() == (1,)

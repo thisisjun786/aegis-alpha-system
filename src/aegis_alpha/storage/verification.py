@@ -387,15 +387,18 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
             "SELECT generation_id FROM market_generations"
         ).fetchall()
         visible = {row["generation_id"] for row in versions}
+        orphaned = [str(row[0]) for row in untracked if row[0] not in visible]
         report: dict[str, object] = {
             "verified": True,
             "dataset_versions": len(versions),
             "strategy_versions": strategy_versions,
             "pending_operations": pending,
-            "orphan_generations": [row[0] for row in untracked if row[0] not in visible],
+            "orphan_generations": orphaned,
         }
-        # Nothing below reads either catalog, so both are released before sources run.
+        # Nothing below reads either catalog, so both are released before sources run;
+        # only the orphan IDs the report keeps stay charged, at the rule that admitted them.
         del versions, untracked, visible
+        orphans = sum(2048 + 32 * len(generation.encode()) for generation in orphaned)
     if unfinished_runs:
         report["unfinished_runs"] = unfinished_runs
     # The count appears once the registry add-on exists, so other reports keep their shape.
@@ -404,11 +407,11 @@ def verify_workspace(  # noqa: C901, PLR0912, PLR0915 -- full cross-store verifi
     from aegis_alpha.storage.source_library import verify_sources  # noqa: PLC0415
 
     # The catalog and generation lists were released above, so source verification is
-    # admitted against the caller's budget (and the scope it holds), not what they left.
+    # admitted against the caller's budget (and the scope it holds) less the orphan IDs.
     with phase(phases, "sources"):
         sources = verify_sources(
             workspace,
-            budget=budget,
+            budget=replace(budget, reserved_bytes=budget.reserved_bytes + orphans),
             deep=deep,
             only=None if scope is None else scope.sources,
         )
