@@ -20,6 +20,8 @@ from aegis_alpha.data.catalog_access import DatasetView
 from aegis_alpha.data.pinned_prices import PriceQuery, read_prices
 from tests.data.test_pinned_prices import _artifact, _query, _row, _view
 
+pytestmark = pytest.mark.macos_core
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 

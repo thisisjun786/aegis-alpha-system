@@ -52,9 +52,11 @@ class TransportQveris(FakeQveris):
             if self.chain == "cause":
                 raise RuntimeError("synthetic wrapper") from error
             if self.chain == "context":
-                wrapper = RuntimeError("synthetic wrapper")
-                wrapper.__context__ = error
-                raise wrapper
+                # A manually assigned context can be replaced by an outer exception.
+                try:
+                    raise error
+                except QverisTransportError:
+                    raise RuntimeError("synthetic wrapper")  # noqa: B904 -- exercise implicit chaining
             raise error
         try:
             return super().request(path, body=body, query=query)

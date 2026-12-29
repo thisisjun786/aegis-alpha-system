@@ -58,6 +58,7 @@ testpaths = ["tests"]
 # one test deep instead of accumulating every installation the suite builds.
 tmp_path_retention_policy = "failed"
 markers = [
+    "macos_core: standby platform checks for development PRs",
     "database: requires disposable PostgreSQL; runs in scripts/verify-lane-database",
 ]
 # Test support modules are imported by their full ``tests.<package>`` path so a

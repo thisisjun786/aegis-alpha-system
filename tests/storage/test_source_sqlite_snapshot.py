@@ -19,6 +19,8 @@ import pytest
 from aegis_alpha.storage import source_library
 from aegis_alpha.storage.workspace import initialize, open_workspace
 
+pytestmark = pytest.mark.macos_core
+
 if TYPE_CHECKING:
     from _hashlib import HASH
     from io import BufferedIOBase

@@ -43,6 +43,8 @@ from tests.storage.capacity_support import PIN_BLOCK, FailingCommit
 from tests.storage.core_step_support import add_synthetic_step
 from tests.storage.test_publication import document
 
+pytestmark = pytest.mark.macos_core
+
 # The digests installations record. v1 is what every store made before v2 carries, so a
 # drift in its DDL text shows up here instead of as an operator's store being refused.
 # v2 and v3 are frozen the same way from the moment each ships.

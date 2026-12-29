@@ -34,6 +34,8 @@ from tests.storage.retirement_support import ROWS, commit, group, other_device, 
 from tests.storage.test_runs import BUDGET as RUN_BUDGET
 from tests.storage.test_runs import RESULT, intent, prepared
 
+pytestmark = pytest.mark.macos_core
+
 if TYPE_CHECKING:
     from aegis_alpha.storage.workspace import Workspace
 

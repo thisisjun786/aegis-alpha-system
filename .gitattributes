@@ -1,1 +1,20 @@
-docs/evidence/fmp-terms-archive-2026-08-18/fmp-faqs-2026-08-18.txt -whitespace
+# Keep entry points executable on Linux and macOS after cross-platform checkouts.
+Dockerfile text eol=lf
+scripts/aas-container text eol=lf
+scripts/install-data-runtime text eol=lf
+scripts/verify* text eol=lf
+*.sh text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+
+# Normalize source, configuration and documentation.
+uv.lock text eol=lf
+*.py text eol=lf
+*.sql text eol=lf
+*.mako text eol=lf
+*.ini text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.toml text eol=lf
+*.md text eol=lf

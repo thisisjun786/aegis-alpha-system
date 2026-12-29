@@ -10,6 +10,8 @@ from aegis_alpha import durability
 from aegis_alpha.data.contracts import SourceSnapshot, ValidationStatus
 from aegis_alpha.data.raw_store import ContentAddressedRawStore
 
+pytestmark = pytest.mark.macos_core
+
 
 def snapshot_for(
     payload: bytes, *, snapshot_id: str = "snapshot-001", retrieved_at: datetime

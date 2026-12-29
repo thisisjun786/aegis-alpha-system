@@ -13,6 +13,8 @@ import pytest
 from aegis_alpha.storage.paths import resolve_home
 from tests.isolation import OWNER, XDG_HOMES, isolate, live_roots, live_state_refusal
 
+pytestmark = pytest.mark.macos_core
+
 _ROOT = Path(__file__).resolve().parents[2]
 _USAGE_ERROR = 4
 

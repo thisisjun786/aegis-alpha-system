@@ -83,6 +83,7 @@ def read(
 FROZEN_MASTER_MANIFEST = "8f3b4e275a6aa11cc2004ef82f31b655232267f294d23296f6252b2a70e5ec94"
 
 
+@pytest.mark.macos_core
 def test_chunked_snapshot_hashes_reproduce(tmp_path: Path, workspace: Workspace) -> None:
     registered(workspace, master(NORGATE_MASTER_ROWS))
     report = snapshot_identities(workspace.state, "norgate-master", created_at_us=5, apply=True)
@@ -292,6 +293,7 @@ def identity_sources() -> list[dict[str, object]]:
     ]
 
 
+@pytest.mark.macos_core
 def test_universe_manifest_roundtrip(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
     """Members split across small parts read back as one document in canonical order."""
     monkeypatch.setattr(membership_pins, "_MAX_BYTES", 4096)
@@ -320,6 +322,7 @@ def test_universe_manifest_roundtrip(workspace: Workspace, monkeypatch: pytest.M
         register_universe_manifest(workspace.state, changed)
 
 
+@pytest.mark.macos_core
 def test_manifest_detects_tampered_or_extra_parts(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -441,6 +444,7 @@ def test_source_inventory_bounds_a_part(workspace: Workspace) -> None:
         snapshot_identities(workspace.state, "wide", created_at_us=1, apply=False)
 
 
+@pytest.mark.macos_core
 def test_manifest_rejects_a_gap_in_its_parts(
     workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

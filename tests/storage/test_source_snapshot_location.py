@@ -5,15 +5,15 @@ import sqlite3
 import tempfile
 from contextlib import closing
 from pathlib import Path
-from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
+
+import pytest
 
 from aegis_alpha.storage import source_library
 from aegis_alpha.storage.workspace import initialize, open_workspace
 from tests.checkout_support import init_repository
 
-if TYPE_CHECKING:
-    import pytest
+pytestmark = pytest.mark.macos_core
 
 
 def test_sqlite_image_uses_admitted_runtime_instead_of_git_tmpdir(

@@ -7,11 +7,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 
+import pytest
+
 from aegis_alpha.data import sec_bulk
 from aegis_alpha.storage.locks import private_directory
 from tests.application.test_storage_cli import run_cli
 from tests.data.test_sec_bulk import CAP, UA, Reply, Transport, payload
 from tests.storage.test_backup import seed_workspace
+
+pytestmark = pytest.mark.macos_core
 
 
 def test_writes_and_deep_backup_survive_transient_empty_marker(tmp_path: Path) -> None:

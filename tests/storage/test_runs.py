@@ -291,6 +291,7 @@ def observed(home: Path, run_id: str) -> tuple[str | None, str | None]:
         )
 
 
+@pytest.mark.macos_core
 def test_committed_run_reads_back_identically_in_a_separate_process(tmp_path: Path) -> None:
     fx = prepared(tmp_path)
     home = fx.home
@@ -396,6 +397,7 @@ def test_declared_keys_alone_do_not_decide_an_ordinal() -> None:
     ]
 
 
+@pytest.mark.macos_core
 def test_an_interrupted_intent_never_leaves_a_run_that_recovery_cannot_find(tmp_path: Path) -> None:
     fx = prepared(tmp_path)
     home = fx.home
@@ -411,6 +413,7 @@ def test_an_interrupted_intent_never_leaves_a_run_that_recovery_cannot_find(tmp_
             read_run(workspace, "run-1", budget=BUDGET)
 
 
+@pytest.mark.macos_core
 def test_recovery_finishes_a_committed_result_without_calculating_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -436,6 +439,7 @@ def test_recovery_finishes_a_committed_result_without_calculating_again(
         assert verify_workspace(workspace, budget=BUDGET)["verified"] is True
 
 
+@pytest.mark.macos_core
 def test_a_marker_that_disagrees_with_its_evidence_is_kept_not_overwritten(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -674,6 +678,7 @@ def test_an_identical_retry_resumes_instead_of_failing(
         )
 
 
+@pytest.mark.macos_core
 def test_a_sealed_artifact_is_never_replaced_by_different_bytes(tmp_path: Path) -> None:
     fx = prepared(tmp_path)
     home = fx.home
@@ -684,6 +689,7 @@ def test_a_sealed_artifact_is_never_replaced_by_different_bytes(tmp_path: Path) 
             _seal(workspace, "run-1", "backtest.json", backtest(NAV, FILLS[:1]))
 
 
+@pytest.mark.macos_core
 def test_an_interrupted_seal_still_leaves_a_discoverable_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -966,6 +972,7 @@ def test_provenance_identities_must_match_the_registered_request(tmp_path: Path)
     assert observed(fx.home, "run-1") == (None, None)
 
 
+@pytest.mark.macos_core
 def test_a_run_id_cannot_escape_the_runs_directory(tmp_path: Path) -> None:
     fx = prepared(tmp_path)
     with open_workspace(fx.home, writable=True) as workspace:
@@ -1312,6 +1319,7 @@ def test_unit_nav_without_account_nav_is_refused(tmp_path: Path) -> None:
         assert not (workspace.paths.runs / "run-1" / "backtest.json").exists()
 
 
+@pytest.mark.macos_core
 def test_a_stale_handle_seals_nothing(tmp_path: Path) -> None:
     fx = prepared(tmp_path)
     with open_workspace(fx.home, writable=True) as workspace:

@@ -7,6 +7,8 @@ import pytest
 
 from aegis_alpha.storage.raw import put_raw, put_raw_file, verify_raw
 
+pytestmark = pytest.mark.macos_core
+
 _COMPETING_LINKS = 2
 
 

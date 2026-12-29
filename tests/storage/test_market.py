@@ -27,6 +27,8 @@ from aegis_alpha.storage.workspace import initialize, open_workspace, write_json
 from tests.storage.capacity_support import PIN_BLOCK, FailingCommit
 from tests.storage.test_publication import document
 
+pytestmark = pytest.mark.macos_core
+
 
 def publish(
     connection: duckdb.DuckDBPyConnection,

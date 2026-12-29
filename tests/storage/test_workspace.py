@@ -17,6 +17,8 @@ from aegis_alpha.storage.sqlite import connect
 from aegis_alpha.storage.workspace import initialize, open_workspace, write_json
 from tests.checkout_support import init_repository
 
+pytestmark = pytest.mark.macos_core
+
 _PRIVATE_FILE = 0o600
 _PRIVATE_DIRECTORY = 0o700
 

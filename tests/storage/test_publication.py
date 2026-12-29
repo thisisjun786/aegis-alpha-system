@@ -12,6 +12,8 @@ from aegis_alpha.storage import market, publication
 from aegis_alpha.storage.import_document import parse_import
 from aegis_alpha.storage.workspace import initialize, open_workspace
 
+pytestmark = pytest.mark.macos_core
+
 
 def document() -> bytes:
     return json.dumps(

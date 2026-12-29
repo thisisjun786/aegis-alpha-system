@@ -50,6 +50,8 @@ from aegis_alpha.data.finimpulse_collector import (
     redact_credential,
 )
 
+pytestmark = pytest.mark.macos_core
+
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 
 

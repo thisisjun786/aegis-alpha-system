@@ -9,6 +9,8 @@ import pytest
 from aegis_alpha.storage import locks
 from aegis_alpha.storage.workspace import initialize, open_workspace
 
+pytestmark = pytest.mark.macos_core
+
 _PC_CASE_SENSITIVE = 11
 darwin_only = pytest.mark.skipif(sys.platform != "darwin", reason="reads a real macOS mount")
 

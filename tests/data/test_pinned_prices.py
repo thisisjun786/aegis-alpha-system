@@ -25,6 +25,8 @@ from aegis_alpha.data.pinned_prices import PriceQuery, read_prices
 from aegis_alpha.data.price_schema import PARQUET_MEDIA_TYPE, PRICE_SCHEMA
 from aegis_alpha.metadata.records import dataset_artifact_digest
 
+pytestmark = pytest.mark.macos_core
+
 if TYPE_CHECKING:
     from duckdb import DuckDBPyConnection
 

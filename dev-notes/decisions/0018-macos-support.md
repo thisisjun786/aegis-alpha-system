@@ -93,13 +93,15 @@ macOS에는 `PR_SET_CHILD_SUBREAPER`가 없어 fresh-CLI 감독기
 - `systemd`·`systemctl` 기반 컷오버, 유닛·타이머 설치와 활성화(`config/systemd/`)
 - Docker 운영 호스트의 컨테이너 PID 기반 자원 검증
 
-## CI 정책
+## CI policy
 
-GitHub-hosted `macos-15`(arm64) 비-DB 테스트 lane(`tests-macos`)이 Linux `tests` lane과
-같은 `scripts/verify-lane-test`를 파일 샤드로 실행한다. 집계기(`scripts/ci_gate.py`)는 두 lane을
-함께 필수로 요구하고, 비-DB 테스트가 한쪽 플랫폼에서만 선택되면 게이트를 실패시킨다.
-PostgreSQL 기반 DB 테스트(`database` lane, 채택 시점 653건)는 Linux lane 전용으로 유지한다.
-이 결정은 [POLICY.md](../../POLICY.md)의 브랜치·게이트·머지 정책을 바꾸지 않는다.
+When tests are selected, development PRs run the full database-free Linux suite
+and one focused `macos-core` shard on GitHub-hosted Apple Silicon. This keeps
+standby filesystem, durability, locking and CLI coverage on the fast path.
+Release candidates from `dev` into `main` run the full database-free suite on
+both platforms, including all four macOS shards. Both jobs use
+`scripts/verify-lane-test`. The [policy](../../POLICY.md) requires the aggregator
+to reject one-sided selection. PostgreSQL regression stays on Linux.
 
 ## 구현 상태와 범위 밖
 

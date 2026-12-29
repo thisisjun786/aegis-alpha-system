@@ -1,21 +1,42 @@
 #!/usr/bin/env bash
-# Pinned upstream actionlint; validate workflows without installing the application.
+# Verify both linters before running them, without installing the application.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 tool_dir=$(mktemp -d)
 trap 'rm -rf "$tool_dir"' EXIT
-version=1.7.12
+actionlint_version=1.7.12
+zizmor_version=1.33.1
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) platform=linux_amd64 digest=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 ;;
-  Darwin-arm64) platform=darwin_arm64 digest=aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f ;;
-  *) echo "verify-workflows: no pinned actionlint for $(uname -sm)" >&2; exit 1 ;;
+  Linux-x86_64)
+    platform=linux_amd64
+    digest=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    target=x86_64-unknown-linux-gnu
+    zizmor_digest=3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+    ;;
+  Darwin-arm64)
+    platform=darwin_arm64
+    digest=aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f
+    target=aarch64-apple-darwin
+    zizmor_digest=68516d45723aac36e9c87c47d56e8418009fcb919c6ceb44514d85b9d0c1c011
+    ;;
+  *) echo "verify-workflows: no pinned linters for $(uname -sm)" >&2; exit 1 ;;
 esac
-curl --fail --location --silent --show-error --max-time 60 \
-  "https://github.com/rhysd/actionlint/releases/download/v${version}/actionlint_${version}_${platform}.tar.gz" \
-  -o "$tool_dir/actionlint.tar.gz"
-printf '%s  %s\n' "$digest" "$tool_dir/actionlint.tar.gz" | sha256sum -c - >/dev/null
-tar -xzf "$tool_dir/actionlint.tar.gz" -C "$tool_dir" actionlint
+
+install_linter() {
+  local tool=$1 checksum=$2 url=$3
+  local archive="$tool_dir/$tool.tar.gz"
+  curl --fail --location --silent --show-error --retry 2 --max-time 60 "$url" -o "$archive"
+  printf '%s  %s\n' "$checksum" "$archive" | sha256sum -c - >/dev/null
+  tar -xzf "$archive" -C "$tool_dir" "$tool"
+}
+
+install_linter actionlint "$digest" \
+  "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_${platform}.tar.gz"
+install_linter zizmor "$zizmor_digest" \
+  "https://github.com/zizmorcore/zizmor/releases/download/v${zizmor_version}/zizmor-${target}.tar.gz"
+
 "$tool_dir/actionlint" -shellcheck='' .github/workflows/*.yml
+"$tool_dir/zizmor" --offline --min-severity=medium --no-progress .github/workflows .github/actions
 # Shell entry points in this lane are also parsed independently of actionlint.
 for script in scripts/verify scripts/verify-lib.sh scripts/verify-lane-* scripts/verify-workflows; do
   bash -n "$script"

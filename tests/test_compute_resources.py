@@ -29,6 +29,8 @@ from aegis_alpha.compute_resources import (
 )
 from tests.checkout_support import init_repository
 
+pytestmark = pytest.mark.macos_core
+
 if TYPE_CHECKING:
     from multiprocessing.synchronize import Event as ProcessEvent
 

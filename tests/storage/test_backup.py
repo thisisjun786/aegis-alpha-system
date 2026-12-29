@@ -50,6 +50,7 @@ def seed_workspace(home: Path, *, lineage: LineageSpec | None = None) -> None:
         publication.publish_document(workspace, parse_import(document()))
 
 
+@pytest.mark.macos_core
 def test_nonempty_backup_restore_preserves_identity_and_excludes_secrets(tmp_path: Path) -> None:
     home = tmp_path / "aas"
     seed_workspace(home)
@@ -165,6 +166,7 @@ def test_mixed_proxy_backup_restore_preserves_exact_pins(tmp_path: Path) -> None
         assert verify_workspace(workspace)["verified"] is True
 
 
+@pytest.mark.macos_core
 def test_backup_includes_wal_contents(tmp_path: Path) -> None:
     home = tmp_path / "aas"
     seed_workspace(home)
@@ -194,6 +196,7 @@ def test_backup_includes_wal_contents(tmp_path: Path) -> None:
         keeper.close()
 
 
+@pytest.mark.macos_core
 def test_existing_target_and_symlink_backup_refused(tmp_path: Path) -> None:
     home = tmp_path / "aas"
     seed_workspace(home)
@@ -207,6 +210,7 @@ def test_existing_target_and_symlink_backup_refused(tmp_path: Path) -> None:
         backup(home, alias)
 
 
+@pytest.mark.macos_core
 def test_restore_refuses_existing_home_symlink_and_corrupt_bytes(tmp_path: Path) -> None:
     home = tmp_path / "aas"
     seed_workspace(home)
@@ -224,6 +228,7 @@ def test_restore_refuses_existing_home_symlink_and_corrupt_bytes(tmp_path: Path)
         restore(root, tmp_path / "fresh")
 
 
+@pytest.mark.macos_core
 def test_backup_refuses_unresolved_prepared(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -245,6 +250,7 @@ def test_backup_refuses_unresolved_prepared(
         backup(home)
 
 
+@pytest.mark.macos_core
 def test_streamed_source_archive_survives_backup_restore(tmp_path: Path) -> None:
     home = tmp_path / "aas"
     initialize(home)
@@ -426,6 +432,7 @@ def test_backup_and_restore_receipts_count_recorded_runs(tmp_path: Path) -> None
     assert "runs" not in stored["logical"]
 
 
+@pytest.mark.macos_core
 def test_a_recorded_success_run_survives_a_backup_into_a_new_home(tmp_path: Path) -> None:
     """The gap the installed lane was built for, held at storage level too.
 
@@ -487,6 +494,7 @@ def test_a_recorded_success_run_survives_a_backup_into_a_new_home(tmp_path: Path
     } == fingerprint
 
 
+@pytest.mark.macos_core
 def test_a_backup_missing_a_listed_file_says_so(tmp_path: Path) -> None:
     """The operator gets a sentence about the backup, not about a file descriptor.
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import sharding
 from tests.sharding import (
     WEIGHTS,
     estimates,
@@ -21,6 +22,8 @@ from tests.sharding import (
     partition,
     select,
 )
+
+pytestmark = pytest.mark.macos_core
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -202,6 +205,47 @@ def test_weight_table_shape_is_validated(tmp_path: Path, table: object) -> None:
 def test_checked_in_weight_table_loads() -> None:
     # Keys for removed or renamed files are ignored: only collected files are weighed.
     assert load_weights(WEIGHTS)
+
+
+def test_platform_weights_fall_back_only_for_implicit_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    default = tmp_path / "shard_weights.json"
+    darwin = tmp_path / "shard_weights.darwin.json"
+    monkeypatch.setattr(sharding, "WEIGHTS", default)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    default.write_text('{"tests/test_a.py": 1}')
+    assert load_weights() == {"tests/test_a.py": 1000}
+    with pytest.raises(FileNotFoundError):
+        load_weights(darwin)
+    darwin.write_text('{"tests/test_a.py": 2}')
+    assert load_weights() == {"tests/test_a.py": 2000}
+    assert load_weights(default) == {"tests/test_a.py": 1000}
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert load_weights() == {"tests/test_a.py": 1000}
+
+
+def test_merge_platform_targets_and_output_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    default = tmp_path / "shard_weights.json"
+    darwin = tmp_path / "shard_weights.darwin.json"
+    shard = tmp_path / "durations.json"
+    custom = tmp_path / "custom.json"
+    monkeypatch.setattr(sharding, "WEIGHTS", default)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    shard.write_text('{"tests/test_a.py": 1}')
+    assert main(["merge", "--platform", "linux", str(shard)]) == 0
+    assert load_weights(default) == {"tests/test_a.py": 1000}
+    monkeypatch.setattr(sys, "platform", "linux")
+    shard.write_text('{"tests/test_a.py": 2}')
+    assert main(["merge", "--platform", "darwin", str(shard)]) == 0
+    assert load_weights(darwin) == {"tests/test_a.py": 2000}
+    shard.write_text('{"tests/test_a.py": 3}')
+    assert main(["merge", "--platform", "darwin", "--out", str(custom), str(shard)]) == 0
+    assert load_weights(custom) == {"tests/test_a.py": 3000}
+    assert load_weights(darwin) == {"tests/test_a.py": 2000}
+    assert load_weights(default) == {"tests/test_a.py": 1000}
 
 
 def _collect(*arguments: str) -> list[str]:
