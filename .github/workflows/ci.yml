@@ -1,0 +1,266 @@
+name: AAS CI
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per PR: a new head or a retarget replaces the obsolete run. A title or body
+  # edit that keeps the base runs in its own `-edit` group, so it never cancels the run a
+  # push started. Only the edit-noop check runs in this group.
+  group: aas-ci-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.base && '-edit' || '' }}
+  cancel-in-progress: true
+
+env:
+  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  CANDIDATE_SHA: ${{ github.sha }}
+
+jobs:
+  changes:
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      selection: ${{ steps.select.outputs['selection'] }}
+      images: ${{ steps.select.outputs['images'] }}
+      style: ${{ steps.select.outputs['style'] }}
+      types: ${{ steps.select.outputs['types'] }}
+      tests: ${{ steps.select.outputs['tests'] }}
+      tests-macos: ${{ steps.select.outputs['tests-macos'] }}
+      database: ${{ steps.select.outputs['database'] }}
+      package: ${{ steps.select.outputs['package'] }}
+      container: ${{ steps.select.outputs['container'] }}
+      docs: ${{ steps.select.outputs['docs'] }}
+      security: ${{ steps.select.outputs['security'] }}
+    steps:
+      - name: Require same-repository numeric ID promotion from dev into main
+        if: github.base_ref == 'main' && (github.head_ref != 'dev' || github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id)
+        run: exit 1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select checks and record tested tree
+        id: select
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REPO_ID: ${{ github.event.pull_request.base.repo.id }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+        run: |
+          args=()
+          if [[ "$BASE_REF" == main ]]; then args+=(--release); fi
+          python3 -m scripts.ci_changes --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --candidate "$CANDIDATE_SHA" --head-ref "$HEAD_REF" \
+            --base-repo-id "$BASE_REPO_ID" --head-repo-id "$HEAD_REPO_ID" \
+            "${args[@]}"
+
+  style:
+    needs: changes
+    if: needs.changes.outputs['style'] == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+        with:
+          profile: style
+      - run: ./scripts/verify-lane-style
+      - run: ./scripts/verify-workflows
+
+  types:
+    needs: changes
+    if: needs.changes.outputs['types'] == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+        with:
+          profile: full
+      - run: ./scripts/verify-lane-types
+
+  tests:
+    needs: changes
+    if: needs.changes.outputs['tests'] == 'true'
+    name: tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Deterministic file shards on separate runners (tests/sharding.py); the gate
+    # sees one aggregate `tests` result that succeeds only when every shard does.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+        with:
+          profile: full
+      - name: Keep disposable test stores in memory
+        run: |
+          sudo mkdir -p /mnt/aas-test-tmp
+          sudo mount -t tmpfs -o size=8g,mode=1777,nosuid,nodev aas-test-tmp /mnt/aas-test-tmp
+          printf 'TMPDIR=%s\n' /mnt/aas-test-tmp >> "$GITHUB_ENV"
+      - run: ./scripts/verify-lane-test
+        env:
+          AAS_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          # Every runner must use the same worker budget to compute the same partition.
+          AAS_TEST_WORKERS: 4
+          # Seconds per test file as CI measures them, in the shard weight format;
+          # `python -m tests.sharding merge` joins the shards into the weight table.
+          PYTEST_ADDOPTS: --test-durations-out=${{ runner.temp }}/durations-${{ matrix.shard }}.json
+      - name: Publish measured test durations
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-durations-${{ matrix.shard }}
+          path: ${{ runner.temp }}/durations-${{ matrix.shard }}.json
+          retention-days: 14
+          overwrite: true
+
+  tests-macos:
+    needs: changes
+    if: needs.changes.outputs['tests-macos'] == 'true'
+    name: tests-macos (${{ matrix.shard }}/${{ strategy.job-total }})
+    # Run standby checks on development PRs and the full suite for releases (decision 0018).
+    # Temporary stores stay on the runner's APFS disk, as on a standby host.
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(github.base_ref == 'main' && '[1,2,3,4]' || '[1]') }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+        with:
+          profile: full
+      - run: ./scripts/verify-lane-test
+        env:
+          AAS_TEST_SCOPE: ${{ github.base_ref == 'main' && 'full' || 'macos-core' }}
+          AAS_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          # One worker per runner CPU; every macOS shard must use the same budget.
+          AAS_TEST_WORKERS: 3
+          PYTEST_ADDOPTS: --test-durations-out=${{ runner.temp }}/durations-${{ matrix.shard }}.json
+      - name: Publish measured test durations
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-durations-macos-${{ matrix.shard }}
+          path: ${{ runner.temp }}/durations-${{ matrix.shard }}.json
+          retention-days: 14
+          overwrite: true
+
+  # PostgreSQL regression runs on Linux only; macOS runs no `database` tests (decision 0018).
+  database:
+    needs: changes
+    if: needs.changes.outputs['database'] == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+        with:
+          profile: full
+      - run: ./scripts/verify-lane-database
+
+  package:
+    needs: changes
+    if: needs.changes.outputs['package'] == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+        with:
+          profile: full
+      - run: ./scripts/verify-lane-build
+
+  container:
+    needs: changes
+    if: needs.changes.outputs.container == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build and smoke-test isolated AAS image
+        run: ./scripts/verify-lane-container aas
+
+  docs:
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate changed documents and removed-link references
+        run: |
+          merge_base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          python3 -m scripts.ci_docs --base "$merge_base" --head "$HEAD_SHA"
+
+  security:
+    needs: changes
+    if: needs.changes.outputs.security == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan history, candidate tree, locked packages, and public content
+        run: |
+          ./scripts/verify-secrets
+          python3 -m scripts.ci_security
+          python3 -m scripts.ci_public
+
+  gate:
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'edit-noop' || github.base_ref == 'main' && 'release-gate' || github.base_ref == 'dev' && 'dev-gate' || 'stack-gate' }}
+    if: always()
+    needs: [changes, style, types, tests, tests-macos, database, package, container, docs, security]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Aggregate results only
+        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+          CI_MODE: ${{ github.base_ref == 'main' && 'release' || 'dev' }}
+        run: python3 -m scripts.ci_gate --mode "$CI_MODE"
