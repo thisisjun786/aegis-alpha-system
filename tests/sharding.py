@@ -15,6 +15,7 @@ own runner and runner speed varies, so join several runs; a file measured more t
 once gets its median::
 
     python -m tests.sharding merge run-*/durations-*.json
+    python -m tests.sharding merge --platform darwin mac-run-*/durations-*.json
 """
 
 from __future__ import annotations
@@ -80,8 +81,16 @@ def read_seconds(path: Path) -> dict[str, float]:
     return table
 
 
-def load_weights(path: Path = WEIGHTS) -> dict[str, int]:
+def _weight_table(platform: str) -> Path:
+    return WEIGHTS.with_name("shard_weights.darwin.json") if platform == "darwin" else WEIGHTS
+
+
+def load_weights(path: Path | None = None) -> dict[str, int]:
     """Measured seconds per test file, as integer milliseconds."""
+    if path is None:
+        path = _weight_table(sys.platform)
+        if not path.exists():
+            path = WEIGHTS
     return {name: round(seconds * _MILLISECONDS) for name, seconds in read_seconds(path).items()}
 
 
@@ -353,18 +362,18 @@ def main(argv: list[str] | None = None) -> int:
     joined = commands.add_parser("merge", help="join per-shard duration files into the weights")
     joined.add_argument("inputs", nargs="+", type=Path, metavar="DURATIONS")
     joined.add_argument(
-        "--out", type=Path, default=WEIGHTS, help="table to write (default: the checked-in weights)"
+        "--platform", choices=("darwin", "linux"), default=sys.platform, help="target platform"
     )
+    joined.add_argument("--out", "--output", type=Path, help="override the platform table to write")
     arguments = parser.parse_args(argv)
+    out = arguments.out or _weight_table(arguments.platform)
     merged = merge(arguments.inputs)
-    if arguments.out.exists():
+    if out.exists():
         # A shard that wrote or uploaded nothing would silently drop measured weights;
         # only a weighed file the lane no longer runs (deleted, renamed, or now wholly
         # database-marked) may leave the table.
         unmeasured = lane_files(
-            name
-            for name in read_seconds(arguments.out)
-            if name not in merged and (_ROOT / name).exists()
+            name for name in read_seconds(out) if name not in merged and (_ROOT / name).exists()
         )
         if unmeasured:
             parser.error(
@@ -372,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
                 f'-m "{_LANE_SELECTION}" lane still runs, such as {min(unmeasured)}; '
                 "pass every shard's durations of each run"
             )
-    write_seconds(arguments.out, merged)
+    write_seconds(out, merged)
     return 0
 
 
