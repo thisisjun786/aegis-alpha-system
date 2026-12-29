@@ -16,6 +16,8 @@ from tests.scheduling import scope_of
 from tests.serial import QVERIS_LEASE_GROUP
 from tests.sharding import load_weights
 
+pytestmark = pytest.mark.macos_core
+
 _ROOT = Path(__file__).resolve().parents[2]
 # Synthetic files only: a probe over real test files would take their host-wide resources
 # (the Qveris account lease) while the outer run's serial group may hold them.

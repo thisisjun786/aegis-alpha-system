@@ -18,6 +18,8 @@ from aegis_alpha.storage.compaction import compact
 from aegis_alpha.storage.sqlite import connect
 from aegis_alpha.storage.workspace import initialize
 
+pytestmark = pytest.mark.macos_core
+
 # Darwin assigns command 51 to F_FULLFSYNC.
 _F_FULLFSYNC = getattr(fcntl, "F_FULLFSYNC", 51)
 _SOURCE = Path(durability.__file__).parent

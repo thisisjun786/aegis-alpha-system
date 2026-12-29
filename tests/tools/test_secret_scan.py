@@ -15,6 +15,8 @@ import pytest
 
 from scripts.ci_changes import git
 
+pytestmark = pytest.mark.macos_core
+
 SCANNER = """#!/usr/bin/env python3
 import json, os, pathlib, sys
 args = sys.argv[1:]

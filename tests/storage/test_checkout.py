@@ -12,6 +12,8 @@ import pytest
 from aegis_alpha.storage.checkout import containing_checkout, git_marker, require_outside_checkout
 from tests.checkout_support import commit_empty, git, init_repository
 
+pytestmark = pytest.mark.macos_core
+
 
 @pytest.mark.parametrize(
     "parts",

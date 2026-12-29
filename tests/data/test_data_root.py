@@ -13,6 +13,8 @@ from aegis_alpha.data.data_root import (
     resolve_data_root,
 )
 
+pytestmark = pytest.mark.macos_core
+
 
 def test_unset_root_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(DATA_ROOT_ENV_VAR, raising=False)

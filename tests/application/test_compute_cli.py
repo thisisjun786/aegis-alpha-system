@@ -11,6 +11,8 @@ from aegis_alpha import compute_resources
 from aegis_alpha.application.compute_cli import compute_status, price_compute
 from aegis_alpha.compute_resources import ComputeResourceError, VisibleLimits, compute_lease
 
+pytestmark = pytest.mark.macos_core
+
 _ENV = (
     "AAS_HOST_CPU_LIMIT",
     "AAS_HOST_MEMORY_LIMIT_BYTES",

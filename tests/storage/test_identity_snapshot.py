@@ -44,6 +44,8 @@ from tests.storage.identity_support import (
     master,
 )
 
+pytestmark = pytest.mark.macos_core
+
 if TYPE_CHECKING:
     from aegis_alpha.storage.workspace import Workspace
 

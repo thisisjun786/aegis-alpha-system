@@ -27,6 +27,8 @@ from scripts.verify_installed_scenario import (
     tree_fingerprint,
 )
 
+pytestmark = pytest.mark.macos_core
+
 # Written out rather than derived from FORBIDDEN_DURING_RECOVERY: generating the
 # expectation from the constant would still pass after a target was deleted.
 _ARMED = {

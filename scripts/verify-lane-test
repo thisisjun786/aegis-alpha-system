@@ -5,7 +5,7 @@
 # scripts/verify-lane-database.  AAS_TEST_DATABASE_URL is unset here on purpose
 # so an untagged PostgreSQL test fails loudly instead of passing by accident.
 # AAS_TEST_SHARD=INDEX/COUNT runs one deterministic file shard (tests/sharding.py);
-# unset, the lane runs every database-free test.
+# unset, the lane runs the whole selected scope.
 # Whole files run in parallel worker processes (pytest-xdist). With --dist loadgroup,
 # tests/scheduling.py keeps each file on one worker, so its module fixtures are built once,
 # and keeps each xdist_group (files sharing a host-wide resource) on one worker.
@@ -14,10 +14,15 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 . "$(dirname "${BASH_SOURCE[0]}")/verify-lib.sh"
+case "${AAS_TEST_SCOPE-full}" in
+  full) selection="not database" ;;
+  macos-core) selection="macos_core and not database" ;;
+  *) echo "verify-lane-test: invalid AAS_TEST_SCOPE" >&2; exit 2 ;;
+esac
 ensure_verify_toolchain
 
 unset AAS_TEST_DATABASE_URL
-args=(-m "not database" -n "${AAS_TEST_WORKERS:-auto}" --dist loadgroup)
+args=(-m "$selection" -n "${AAS_TEST_WORKERS:-auto}" --dist loadgroup)
 if [[ -n "${AAS_TEST_SHARD+set}" ]]; then
   args+=(--test-shard "$AAS_TEST_SHARD")
 fi

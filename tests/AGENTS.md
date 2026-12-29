@@ -66,7 +66,7 @@ The root `conftest.py` owns network, home, data-root and disposable DB isolation
   test that enters `QverisStore` outside the group. Nested scheduling probes use generated
   files under `tmp_path`; the concurrent-account probe starts isolated pytest processes.
   Under xdist a grouped test's reported node ID ends in `@<group>`. A free worker takes the
-  file or group with the longest estimated time left (`shard_weights.json`), not the one with
+  file or group with the longest estimated time left (the platform weight table), not the one with
   the most tests, so a long file never starts last. `AAS_TEST_WORKERS=0` runs serially.
   xdist puts `tmp_path` one directory deeper (`popen-gwN/`), so bind an `AF_UNIX` socket by
   a name relative to its directory rather than by its 107-byte-limited absolute path.
@@ -77,7 +77,7 @@ The root `conftest.py` owns network, home, data-root and disposable DB isolation
   Use `AAS_TEST_WORKERS=0`, or omit `-n`, to debug in one process.
 - **Sharding is file-granular and deterministic.** `sharding.py` (registered from `conftest.py`)
   adds `--test-shard INDEX/COUNT`. After marker selection it balances whole test files over the
-  shards by the measured seconds in `shard_weights.json`. Files sharing an xdist group form
+  shards by measured seconds per platform. Files sharing an xdist group form
   one indivisible shard unit, including transitive groups through a shared file. Longest
   units go first, minimizing estimated wall time `max(total / workers, longest unit)`.
   Below the bound no partition can beat (the longest unit, or the average load), a unit
@@ -87,15 +87,17 @@ The root `conftest.py` owns network, home, data-root and disposable DB isolation
   the table's mean rate. Every CI `tests` shard publishes the seconds it measured, with four
   workers per runner, as the `test-durations-<INDEX>` artifact. Each shard runs on its own
   runner and runner speed varies by tens of percent, so refresh the table from several runs:
-  `python -m tests.sharding merge run-*/durations-*.json` keeps the median of each file
+  `python -m tests.sharding merge --platform linux run-*/durations-*.json` updates
+  `tests/shard_weights.json` with the median of each file
   (it refuses inputs that leave out a weighed file the `-m "not database"` lane still runs,
   such as a missing shard; a deleted, renamed or wholly `database`-marked file leaves the table).
   On macOS use `tests/shard_weights.darwin.json` (default table if absent).
   Refresh with `python -m tests.sharding merge --platform darwin run-*/durations-*.json`
   from full `test-durations-macos-<INDEX>` sets only. Never mix focused and full runs.
   A shard that ran a single file gave it the whole runner, so that measurement counts only
-  when no shared run measured the file. An unsharded local `-m "not database"` run with
-  `--test-durations-out tests/shard_weights.json` also writes the table.
+  when no shared run measured the file. For a local refresh, run the full unsharded
+  database-free lane with `--test-durations-out` pointing to a temporary file, check the
+  result and merge that file for the measured platform.
 
 ## ANTI-PATTERNS
 - **Never touch the network.** The autouse `block_network` fixture replaces

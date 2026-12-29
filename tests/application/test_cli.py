@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.macos_core
+
 _USAGE_ERROR = 2
 _ROOT = Path(__file__).resolve().parents[2]
 

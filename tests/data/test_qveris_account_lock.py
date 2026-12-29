@@ -17,7 +17,7 @@ from tests.data.test_qveris_acquisition import FakeQveris, eod_job
 
 # Serial: these tests take the host-wide Qveris account lease (a flock on a /tmp file named by
 # the synthetic account), so every file that takes it runs in one xdist worker.
-pytestmark = pytest.mark.xdist_group("qveris-account-lease")
+pytestmark = [pytest.mark.xdist_group("qveris-account-lease"), pytest.mark.macos_core]
 
 
 @pytest.mark.parametrize(

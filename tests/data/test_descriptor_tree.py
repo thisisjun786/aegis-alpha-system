@@ -22,6 +22,8 @@ from aegis_alpha.data.descriptor_tree import (
     NorgateRuntimeIO,
 )
 
+pytestmark = pytest.mark.macos_core
+
 
 def test_atomic_bytes_and_cross_tree_rename_are_descriptor_relative(tmp_path: Path) -> None:
     left = tmp_path / "left"

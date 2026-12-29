@@ -14,6 +14,8 @@ from typing import TypedDict
 
 import pytest
 
+pytestmark = pytest.mark.macos_core
+
 _ROOT = Path(__file__).resolve().parents[2]
 _FAILURE = 23
 _SIGTERM_EXIT = 143
@@ -669,10 +671,27 @@ def test_pytest_lanes_select_marker_and_isolate_database_url(
     assert not harness.calls("docker")  # Supplied disposable DB is not provisioned or removed.
 
 
-def test_test_lane_forwards_one_shard_selector(harness: Harness) -> None:
+@pytest.mark.parametrize("scope", ["", "macos", "unknown"])
+def test_test_lane_rejects_invalid_scope_before_setup(harness: Harness, scope: str) -> None:
+    result = harness.run('"$FAKE_ROOT/scripts/verify-lane-test"', AAS_TEST_SCOPE=scope)
+    assert result.returncode != 0
+    assert "AAS_TEST_SCOPE" in result.stderr
+    assert not Path(harness.environment["FAKE_LOG"]).exists()
+
+
+@pytest.mark.parametrize(
+    ("scope", "selection"),
+    [("full", "not database"), ("macos-core", "macos_core and not database")],
+)
+def test_test_lane_forwards_one_shard_selector(
+    harness: Harness, scope: str, selection: str
+) -> None:
     token = harness.prepare()
     result = harness.run(
-        '"$FAKE_ROOT/scripts/verify-lane-test"', AAS_VERIFY_PREPARED=token, AAS_TEST_SHARD="2/4"
+        '"$FAKE_ROOT/scripts/verify-lane-test"',
+        AAS_VERIFY_PREPARED=token,
+        AAS_TEST_SHARD="2/4",
+        AAS_TEST_SCOPE=scope,
     )
     assert result.returncode == 0, result.stderr
     runs = [call["args"] for call in harness.calls() if call["args"][0] == "run"]
@@ -682,7 +701,7 @@ def test_test_lane_forwards_one_shard_selector(harness: Harness) -> None:
             "--no-sync",
             "pytest",
             "-m",
-            "not database",
+            selection,
             "-n",
             "auto",
             "--dist",

@@ -35,6 +35,8 @@ from tests.storage.test_publication import document
 from tests.storage.test_runs import BUDGET as RUN_BUDGET
 from tests.storage.test_runs import RESULT, intent, prepared
 
+pytestmark = pytest.mark.macos_core
+
 _MIN_BACKUP_FILES = 5
 _MANY_RAW_FILES = 4000
 

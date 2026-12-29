@@ -22,7 +22,7 @@ An edit without a base change skips selection and runs only `edit-noop`. All oth
 | `verify-lane-build` | Build wheel/sdist, install locked dependencies and wheel in a fresh environment, smoke installed CLI outside checkout, then run the installed end-to-end scenario |
 | `verify_installed_scenario.py` | Registration, run, re-read, backup, restore, refusal and recovery against the installed wheel; `seed` under the development interpreter, `scenario` under the installed one |
 | `verify-lane-container aas` | Build the selected image and smoke it with no network, host mounts, provider calls or server startup |
-| `verify-workflows` | Checksum-pinned actionlint, version-pinned zizmor and syntax checks for the verification shell scripts; pinned actionlint builds for Linux x86-64 and macOS arm64 |
+| `verify-workflows` | Checksum-pinned actionlint and offline zizmor (medium severity and above) on Linux x86-64 and macOS arm64, plus shell syntax checks |
 | `python3 -m scripts.ci_changes` | Complete PR diff selection and candidate parent/tree provenance; see `--help` |
 | `python3 -m scripts.ci_gate` | Strict result aggregation, without dependency setup or test execution |
 | `python3 -m scripts.ci_docs` | Changed-document links, removed-document references, whitespace and conflict markers |

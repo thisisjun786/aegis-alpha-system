@@ -79,7 +79,7 @@ Keep retained data and persistence regression while its compatibility contracts 
 
 ### Aggregation and failure handling
 
-For every verification run, run the aggregator with `always()` and include the classifier and every potentially selected job in `needs`. Require classifier success and `success` for every selected job. Permit `skipped` only when the successful classifier explicitly excluded that job. A missing result, unexpected skip, failure, or cancellation is not a pass. Never use blanket `continue-on-error` or `|| true` for required checks.
+Run the aggregator with `always()` and include the classifier and every potentially selected job in `needs`. Except for `edit-noop`, require classifier success and `success` for every selected job. Permit `skipped` only when the successful classifier explicitly excluded that job. A missing result, unexpected skip, failure, or cancellation is not a pass. Never use blanket `continue-on-error` or `|| true` for required checks.
 
 The aggregator does no verification work beyond checking results. Keep the required check names stable even when the internal job layout changes. Test the classifier and aggregator with docs-only, mixed, renamed, deleted, unknown, failed, skipped, and cancelled cases when changing CI logic.
 

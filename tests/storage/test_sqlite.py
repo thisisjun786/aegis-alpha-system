@@ -7,6 +7,8 @@ import pytest
 
 from aegis_alpha.storage.sqlite import connect, initialize
 
+pytestmark = pytest.mark.macos_core
+
 _DDL = (
     "CREATE TABLE parents(id TEXT PRIMARY KEY) STRICT; "
     "CREATE TABLE children(id TEXT PRIMARY KEY, parent_id TEXT REFERENCES parents(id)) STRICT;"

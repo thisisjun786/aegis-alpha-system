@@ -6,7 +6,7 @@ computes the same partition: the union of all shards is the unsharded run and no
 file runs twice. A whole file stays in one shard, so module fixtures are built once.
 
 Files sharing a serial group form one shard unit. Units are balanced by estimated
-xdist wall time using the measured seconds in ``shard_weights.json`` and the worker
+xdist wall time using the platform weight table and the worker
 count (which must match across all shards). A file the
 table does not list is estimated from its item count at the table's mean
 seconds per test, so a new file needs no table edit to be scheduled. Refresh the
@@ -14,7 +14,7 @@ table from the per-shard files every CI ``tests`` job publishes. Each shard runs
 own runner and runner speed varies, so join several runs; a file measured more than
 once gets its median::
 
-    python -m tests.sharding merge run-*/durations-*.json
+    python -m tests.sharding merge --platform linux run-*/durations-*.json
     python -m tests.sharding merge --platform darwin mac-run-*/durations-*.json
 """
 
@@ -317,8 +317,8 @@ def pytest_report_collectionfinish(config: pytest.Config) -> str | None:
     return config.stash.get(_SHARD_SUMMARY, None)
 
 
-def lane_files(names: Iterable[str]) -> frozenset[str]:
-    """The given test files that the database-free lane still collects tests from."""
+def lane_files(names: Iterable[str], *, selection: str = _LANE_SELECTION) -> frozenset[str]:
+    """The given test files that still have tests after marker selection."""
     names = sorted(names)
     if not names:
         return frozenset()
@@ -335,7 +335,7 @@ def lane_files(names: Iterable[str]) -> frozenset[str]:
             "-p",
             "no:cacheprovider",
             "-m",
-            _LANE_SELECTION,
+            selection,
             *names,
         ],
         cwd=_ROOT,
@@ -364,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     joined.add_argument(
         "--platform", choices=("darwin", "linux"), default=sys.platform, help="target platform"
     )
-    joined.add_argument("--out", "--output", type=Path, help="override the platform table to write")
+    joined.add_argument("--out", type=Path, help="override the platform table to write")
     arguments = parser.parse_args(argv)
     out = arguments.out or _weight_table(arguments.platform)
     merged = merge(arguments.inputs)

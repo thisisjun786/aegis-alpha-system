@@ -27,6 +27,8 @@ from aegis_alpha.data import (
 from aegis_alpha.storage.locks import private_directory
 from tests.checkout_support import init_repository
 
+pytestmark = pytest.mark.macos_core
+
 # Exercise the actual admission boundaries, including authority file reads before parsing.
 CASES = [
     (

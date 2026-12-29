@@ -39,6 +39,8 @@ from aegis_alpha.engine.tolerance import long_only_sum_tolerance
 from tests.engine.engine_support import bundle, contract
 from tests.engine.test_requirements import rich_contract
 
+pytestmark = pytest.mark.macos_core
+
 J = "aas-canonical-json-sha256-v1"
 B = "aas-sha256-bytes-v1"
 DATES = (date(2026, 1, 30), date(2026, 2, 2))

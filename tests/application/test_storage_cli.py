@@ -21,6 +21,8 @@ from tests.engine.test_requirements import rich_contract, scoring_contract
 from tests.storage.test_publication import document
 from tests.storage.test_strategy_requirements import A, B
 
+pytestmark = pytest.mark.macos_core
+
 _ROOT = Path(__file__).resolve().parents[2]
 
 

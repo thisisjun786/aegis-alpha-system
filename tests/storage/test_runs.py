@@ -39,6 +39,8 @@ from aegis_alpha.storage.runs import (
 from aegis_alpha.storage.verification import verify_workspace
 from aegis_alpha.storage.workspace import Workspace, initialize, open_workspace
 
+pytestmark = pytest.mark.macos_core
+
 BUDGET = ComputeBudget(Fraction(1), 512 * 1024 * 1024)
 TIGHT = replace(
     BUDGET, reserved_bytes=BUDGET.memory_limit_bytes - BUDGET.duckdb_memory_limit_bytes - 1

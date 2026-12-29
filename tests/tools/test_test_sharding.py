@@ -242,7 +242,7 @@ def test_merge_platform_targets_and_output_override(
     assert main(["merge", "--platform", "darwin", str(shard)]) == 0
     assert load_weights(darwin) == {"tests/test_a.py": 2000}
     shard.write_text('{"tests/test_a.py": 3}')
-    assert main(["merge", "--platform", "darwin", "--output", str(custom), str(shard)]) == 0
+    assert main(["merge", "--platform", "darwin", "--out", str(custom), str(shard)]) == 0
     assert load_weights(custom) == {"tests/test_a.py": 3000}
     assert load_weights(darwin) == {"tests/test_a.py": 2000}
     assert load_weights(default) == {"tests/test_a.py": 1000}

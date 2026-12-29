@@ -16,6 +16,8 @@ from aegis_alpha.application.maintain_config import parse_config
 from aegis_alpha.storage.paths import load_paths
 from aegis_alpha.storage.workspace import initialize, write_json
 
+pytestmark = pytest.mark.macos_core
+
 ROOT = Path(__file__).resolve().parents[2]
 PROVIDERS: dict[str, dict[str, object]] = {
     "kind": {"enabled": True},
