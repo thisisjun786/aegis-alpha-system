@@ -1853,7 +1853,7 @@ US 일간 bulk route는 `eodhd.bulk_quarantine@2`다. 부분 응답 행과 impor
 켜면 후보 page만 남은 실행도 계획된 요청을 묻는다. 그 page의 견적 전체는 잔액 확인에서 예약으로 남고 상태는
 그대로 `stopped`(종료 코드 2)다. 끄면 지금처럼 미정산 page가 다음 job을 막는다.
 
-설치와 예약은 [운영 전환](#운영-전환)의 일이다. 태그된 dev 커밋을 정확한 CPython 경로로 설치하고 receipt를 남긴다.
+설치와 예약은 [운영 전환](#운영-전환)의 일이다. 태그된 main 커밋을 정확한 CPython 경로로 설치하고 receipt를 남긴다.
 
 ```bash
 uv tool install --python /path/to/cpython-3.13.N/bin/python3.13 \
@@ -2093,7 +2093,7 @@ manifest가 그대로 나올 때만 게시하므로 게시한 generation의 hash
 
 7. 전략 레지스트리: `aas strategy promote --source SOURCE_ID --sha256 SHA256 --plan`, 같은 명령의 `--apply`.
 
-**5. 유지보수 전환.** 태그된 dev 커밋을 설치하고, 자격 증명과 Qveris 수집 기록을 새 설치본으로 옮기고,
+**5. 유지보수 전환.** 태그된 main 커밋을 설치하고, 자격 증명과 Qveris 수집 기록을 새 설치본으로 옮기고,
 다섯 수집기를 켠 `runtime.json`으로 계획을 확인한 뒤 timer를 켜고 legacy unit을 은퇴한다.
 
 ```bash

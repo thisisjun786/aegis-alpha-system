@@ -95,13 +95,15 @@ macOS에는 `PR_SET_CHILD_SUBREAPER`가 없어 fresh-CLI 감독기
 
 ## CI policy
 
-When tests are selected, development PRs run the full database-free Linux suite
-and one focused `macos-core` shard on GitHub-hosted Apple Silicon. This keeps
-standby filesystem, durability, locking and CLI coverage on the fast path.
-Release candidates from `dev` into `main` run the full database-free suite on
-both platforms, including all four macOS shards. Both jobs use
-`scripts/verify-lane-test`. The [policy](../../POLICY.md) requires the aggregator
-to reject one-sided selection. PostgreSQL regression stays on Linux.
+Amended on 2026-12-30 for the single-`main` workflow. The platform contracts above are unchanged.
+
+When tests are selected, pull requests into `main` run the full database-free Linux
+suite and one focused `macos-core` shard on GitHub-hosted Apple Silicon. This keeps
+standby filesystem, durability, locking and CLI coverage on the fast path. The nightly
+scheduled run, and a manual `workflow_dispatch` run with `full` on, test `main` with
+the full database-free suite on both platforms, including all four macOS shards. Both
+jobs use `scripts/verify-lane-test`. The [policy](../../POLICY.md) requires the
+aggregator to reject one-sided selection. PostgreSQL regression stays on Linux.
 
 ## 구현 상태와 범위 밖
 

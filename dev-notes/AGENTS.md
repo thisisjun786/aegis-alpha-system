@@ -17,4 +17,8 @@ embedded-storage contracts within their documented scope.
   implemented SQLite/DuckDB commands from transitional PostgreSQL commands and
   accepted-but-unimplemented service designs. An accepted decision is not runtime proof.
 - Do not claim implementation, installed behavior or provider success from a design.
-- Match the document's existing language. POLICY.md and agent instructions use English.
+- Write new documents in English. Match the language of an existing document until a change
+  translates all of it. Korean maps and decision records belong in `.design-map/`.
+- Plan new work as `.design-map/` cards, not new long feature specs. The contracts in
+  `design/` and the records in `decisions/` stay authoritative; never put private strategy
+  data in either place.
