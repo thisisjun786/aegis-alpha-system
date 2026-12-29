@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import cast
 
@@ -12,11 +13,37 @@ from scripts import ci_security as security
 
 
 def test_root_lock_is_read_and_packages_deduplicated() -> None:
-    inventory = security.lock_inventory(Path(__file__).resolve().parents[2])
+    root = Path(__file__).resolve().parents[2]
+    inventory = security.lock_inventory(root)
     assert set(inventory) == {"uv.lock"}
     pairs = security.unique_packages(inventory)
     assert len(pairs) == len(set(pairs))
-    assert ("cryptography", "50.0.1") in pairs
+    # Read the expected pairs from the raw text, not through the parser under test,
+    # so dependency updates need no edit here and a dropped package still fails.
+    expected = re.findall(
+        r'^\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"\nsource = \{ registry = ',
+        (root / "uv.lock").read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    )
+    assert "cryptography" in {name for name, _ in expected}
+    assert pairs == sorted(expected)
+
+
+def test_lock_versions_are_exact_and_non_registry_sources_are_skipped(tmp_path: Path) -> None:
+    (tmp_path / "uv.lock").write_text(
+        '[[package]]\nname = "synthetic-project"\nversion = "0.1"\n'
+        'source = { editable = "." }\n'
+        '[[package]]\nname = "synthetic-b"\nversion = "2.0.1"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        '[[package]]\nname = "synthetic-a"\nversion = "1.2.3"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+    )
+    inventory = security.lock_inventory(tmp_path)
+    assert inventory == {"uv.lock": [("synthetic-b", "2.0.1"), ("synthetic-a", "1.2.3")]}
+    assert security.unique_packages(inventory) == [
+        ("synthetic-a", "1.2.3"),
+        ("synthetic-b", "2.0.1"),
+    ]
 
 
 def test_pagination_and_lowercase_ghsa_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
