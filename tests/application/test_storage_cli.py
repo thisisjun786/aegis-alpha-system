@@ -21,8 +21,6 @@ from tests.engine.test_requirements import rich_contract, scoring_contract
 from tests.storage.test_publication import document
 from tests.storage.test_strategy_requirements import A, B
 
-pytestmark = pytest.mark.macos_core
-
 _ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -46,6 +44,7 @@ def logical(stdout: str) -> dict[str, object]:
     return report
 
 
+@pytest.mark.macos_core
 def test_configured_budget_verifies_backs_up_restores_and_installs_large_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -81,6 +80,7 @@ def test_configured_budget_verifies_backs_up_restores_and_installs_large_manifes
     assert json.loads(installed.stdout)["state"] == "complete"
 
 
+@pytest.mark.macos_core
 def test_deep_verify_backup_and_restore_report_the_default_verification(tmp_path: Path) -> None:
     home = tmp_path / "home"
     assert run_cli("init", home=home).returncode == 0
@@ -108,6 +108,7 @@ def test_deep_verify_backup_and_restore_report_the_default_verification(tmp_path
     assert (report["verification"], report["deep"]) == (logical(checked.stdout), True)
 
 
+@pytest.mark.macos_core
 @pytest.mark.parametrize("command", ["verify", "recover", "backup", "restore", "run-install"])
 def test_maintenance_compute_lock_alias_rejected_before_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
@@ -131,6 +132,7 @@ def test_maintenance_compute_lock_alias_rejected_before_writes(
     assert not any((home / "backups").iterdir())
 
 
+@pytest.mark.macos_core
 def test_init_doctor_repeat_without_database_server(tmp_path: Path) -> None:
     home = tmp_path / "aas"
     result = run_cli("init", home=home)
@@ -146,6 +148,7 @@ def test_init_doctor_repeat_without_database_server(tmp_path: Path) -> None:
     assert run_cli("strategy", "list", home=home).returncode == 0
 
 
+@pytest.mark.macos_core
 def test_uninitialized_doctor_no_autoinstall(tmp_path: Path) -> None:
     home = tmp_path / "aas"
     result = run_cli("doctor", home=home)
@@ -154,6 +157,7 @@ def test_uninitialized_doctor_no_autoinstall(tmp_path: Path) -> None:
     assert not home.exists()
 
 
+@pytest.mark.macos_core
 def test_explicit_nested_home_wins(tmp_path: Path) -> None:
     env_home, explicit = tmp_path / "env", tmp_path / "explicit"
     result = run_cli("init", "--home", str(explicit), home=env_home)
@@ -345,12 +349,14 @@ def test_conflicting_strategy_bytes_leave_next_backup_healthy(tmp_path: Path) ->
         assert (tuple(workspace.state.iterdump()), tuple(workspace.strategies.iterdump())) == before
 
 
+@pytest.mark.macos_core
 def test_restore_never_defaults_over_current_home(tmp_path: Path) -> None:
     result = run_cli("db", "restore", "--backup", str(tmp_path / "missing"), home=tmp_path / "aas")
     assert result.returncode == 1
     assert "explicit --home" in json.loads(result.stderr)["error"]
 
 
+@pytest.mark.macos_core
 @pytest.mark.parametrize("name", ["init", "doctor", "db", "data", "strategy"])
 def test_native_help_without_site_packages(name: str) -> None:
     result = subprocess.run(  # noqa: S603 -- verify dependency-free argument parser
@@ -661,6 +667,7 @@ def test_execution_requirements_reject_malformed(tmp_path: Path, payload: bytes)
         )
 
 
+@pytest.mark.macos_core
 def test_strategy_show_rejects_fifo_with_writer(
     show_home: tuple[Path, dict[str, dict[str, str]]],
 ) -> None:
@@ -712,6 +719,7 @@ finally:
     assert isinstance(json.loads(result.stderr)["error"], str)
 
 
+@pytest.mark.macos_core
 @pytest.mark.parametrize(
     "kind", ["fifo", "directory", "socket", "symlink", "ancestor-symlink", "hardlink"]
 )
@@ -804,6 +812,7 @@ def test_execution_requirements_empty_and_transport_hash(tmp_path: Path) -> None
 _STORE_ID_CHARS = 32
 
 
+@pytest.mark.macos_core
 def test_doctor_reports_store_ids_and_inspect_reports_source_snapshots(tmp_path: Path) -> None:
     """A request has to name the strategy store and repeat the snapshot header exactly.
 

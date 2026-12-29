@@ -14,8 +14,6 @@ from typing import TypedDict
 
 import pytest
 
-pytestmark = pytest.mark.macos_core
-
 _ROOT = Path(__file__).resolve().parents[2]
 _FAILURE = 23
 _SIGTERM_EXIT = 143
@@ -311,6 +309,7 @@ def harness(tmp_path: Path) -> Harness:
     return Harness(root, environment)
 
 
+@pytest.mark.macos_core
 @pytest.mark.parametrize("profile", ["full", "style"])
 def test_standalone_setup_exports_reusable_token_and_syncs_once(
     harness: Harness, profile: str
@@ -406,6 +405,7 @@ def test_invalid_profile_or_uv_fails_before_setup(
     assert not (harness.root / ".venv").exists()
 
 
+@pytest.mark.macos_core
 @pytest.mark.parametrize("topology", ["serial", "parallel"])
 def test_dispatcher_prepares_once_before_all_children(harness: Harness, topology: str) -> None:
     result = harness.run('"$FAKE_ROOT/scripts/verify"', AAS_VERIFY_TOPOLOGY=topology)
@@ -430,6 +430,7 @@ def test_dispatcher_reports_failed_lane_and_stops(harness: Harness, topology: st
     assert "verification: pass" not in result.stdout
 
 
+@pytest.mark.macos_core
 def test_setup_refuses_another_preparation_lock(harness: Harness) -> None:
     result = harness.run(
         'exec 9<"$FAKE_ROOT"; '
@@ -442,6 +443,7 @@ def test_setup_refuses_another_preparation_lock(harness: Harness) -> None:
     assert not [call for call in harness.calls() if call["args"][0] == "sync"]
 
 
+@pytest.mark.macos_core
 def test_owned_command_leads_its_own_session_and_keeps_its_status(harness: Harness) -> None:
     result = harness.run(
         'source "$FAKE_ROOT/scripts/verify-lib.sh"; rc=0; '
@@ -455,6 +457,7 @@ def test_owned_command_leads_its_own_session_and_keeps_its_status(harness: Harne
     assert result.stdout.splitlines() == [f"status={_FAILURE}", "missing=127"]
 
 
+@pytest.mark.macos_core
 def test_budgeted_command_leads_its_process_group_and_keeps_its_status(harness: Harness) -> None:
     result = harness.run(
         'source "$FAKE_ROOT/scripts/verify-lib.sh"; rc=0; '
@@ -468,6 +471,7 @@ def test_budgeted_command_leads_its_process_group_and_keeps_its_status(harness: 
     assert result.stdout.splitlines() == [f"status={_FAILURE}", "missing=127"]
 
 
+@pytest.mark.macos_core
 @pytest.mark.parametrize(("ignore_term", "expected"), [(False, _EXPIRED), (True, _SIGKILL_EXIT)])
 def test_budget_expiry_stops_the_whole_process_group(
     harness: Harness, *, ignore_term: bool, expected: int
@@ -503,6 +507,7 @@ def test_budget_expiry_stops_the_whole_process_group(
                 os.kill(int(pidfile.read_text()), signal.SIGKILL)
 
 
+@pytest.mark.macos_core
 def test_cleanup_escalates_and_reaps_a_child_ignoring_term(harness: Harness) -> None:
     child = harness.root / "stubborn.py"
     pidfile = harness.root / "stubborn.pid"
@@ -533,6 +538,7 @@ def test_cleanup_escalates_and_reaps_a_child_ignoring_term(harness: Harness) -> 
                 os.killpg(int(pidfile.read_text()), signal.SIGKILL)
 
 
+@pytest.mark.macos_core
 def test_wheel_smoke_runs_installed_cli_outside_checkout(harness: Harness) -> None:
     result = harness.run('"$FAKE_ROOT/scripts/verify-lane-build"', PYTHONPATH=str(harness.root))
     assert result.returncode == 0, result.stderr
@@ -645,6 +651,7 @@ def test_container_runs_get_unique_image_names(harness: Harness) -> None:
     assert builds[0][builds[0].index("--tag") + 1] != builds[1][builds[1].index("--tag") + 1]
 
 
+@pytest.mark.macos_core
 @pytest.mark.parametrize(
     ("lane", "selection"),
     [
@@ -671,6 +678,7 @@ def test_pytest_lanes_select_marker_and_isolate_database_url(
     assert not harness.calls("docker")  # Supplied disposable DB is not provisioned or removed.
 
 
+@pytest.mark.macos_core
 @pytest.mark.parametrize("scope", ["", "macos", "unknown"])
 def test_test_lane_rejects_invalid_scope_before_setup(harness: Harness, scope: str) -> None:
     result = harness.run('"$FAKE_ROOT/scripts/verify-lane-test"', AAS_TEST_SCOPE=scope)
@@ -679,6 +687,7 @@ def test_test_lane_rejects_invalid_scope_before_setup(harness: Harness, scope: s
     assert not Path(harness.environment["FAKE_LOG"]).exists()
 
 
+@pytest.mark.macos_core
 @pytest.mark.parametrize(
     ("scope", "selection"),
     [("full", "not database"), ("macos-core", "macos_core and not database")],
@@ -712,6 +721,7 @@ def test_test_lane_forwards_one_shard_selector(
     ]
 
 
+@pytest.mark.macos_core
 @pytest.mark.parametrize(("workers", "expected"), [(None, "auto"), ("0", "0"), ("3", "3")])
 def test_test_lane_runs_whole_files_on_the_requested_workers(
     harness: Harness, workers: str | None, expected: str
