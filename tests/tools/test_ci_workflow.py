@@ -9,8 +9,7 @@ import pytest
 
 from tests.sharding import lane_files
 
-PURE_EDIT = "github.event.action == 'edited' && !github.event.changes.base"
-VERIFY_EVENT = "${{ !(" + PURE_EDIT + ") }}"
+FULL_MACOS = "(github.event_name == 'schedule' || inputs.full)"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -22,16 +21,15 @@ def workflow_jobs() -> dict[str, str]:
 
 def test_required_gate_aggregates_all_jobs() -> None:
     body = workflow_jobs()["gate"]
-    assert re.findall(r"(?m)^    name: (.*)$", body) == [
-        "${{ " + PURE_EDIT + " && 'edit-noop' || github.base_ref == 'main' && 'release-gate' || "
-        "github.base_ref == 'dev' && 'dev-gate' || 'stack-gate' }}"
-    ]
+    assert re.findall(r"(?m)^    name: (.*)$", body) == ["CI"]
     assert re.findall(r"(?m)^    if: (.*)$", body) == ["always()"]
     assert re.findall(r"(?m)^    needs: (.*)$", body) == [
         "[changes, style, types, tests, tests-macos, database, package, container, docs, security]",
     ]
     assert "CI_NEEDS: ${{ toJSON(needs) }}" in body
-    assert "scripts.ci_gate --mode" in body
+    assert 'run: python3 -m scripts.ci_gate --mode "$CI_MODE"' in body
+    # No step may skip, or the job would report success without checking results.
+    assert not re.findall(r"(?m)^        if: ", body)
     assert "setup-python" not in body
     assert "scripts/verify" not in body
 
@@ -78,8 +76,8 @@ def test_database_free_tests_also_run_on_apple_silicon_macos() -> None:
     body = jobs["tests-macos"]
     assert re.findall(r"(?m)^    runs-on: (.*)$", body) == ["macos-15"]
     assert "fail-fast: false" in body
-    assert "shard: ${{ fromJSON(github.base_ref == 'main' && '[1,2,3,4]' || '[1]') }}" in body
-    assert "AAS_TEST_SCOPE: ${{ github.base_ref == 'main' && 'full' || 'macos-core' }}" in body
+    assert "shard: ${{ fromJSON(" + FULL_MACOS + " && '[1,2,3,4]' || '[1]') }}" in body
+    assert "AAS_TEST_SCOPE: ${{ " + FULL_MACOS + " && 'full' || 'macos-core' }}" in body
     assert "AAS_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}" in body
     assert re.search(r"(?m)^          AAS_TEST_WORKERS: [1-9][0-9]*$", body)
     assert "run: ./scripts/verify-lane-test" in body
@@ -101,32 +99,39 @@ def test_shards_publish_their_measured_durations(job: str, suffix: str) -> None:
     assert re.search(r"(?m)^          retention-days: [0-9]+$", upload)
 
 
-def test_body_edits_run_in_their_own_group_without_cancelling_the_push_run() -> None:
+def test_only_runs_of_one_pull_request_replace_each_other() -> None:
     text = (ROOT / ".github/workflows/ci.yml").read_text()
     concurrency = text.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
     assert re.findall(r"(?m)^  group: (.*)$", concurrency) == [
-        (
-            "aas-ci-${{ github.event.pull_request.number }}"
-            "${{ github.event.action == 'edited' && !github.event.changes.base && '-edit' || '' }}"
-        )
+        "aas-ci-${{ github.event.pull_request.number || github.run_id }}"
     ]
-    assert "  cancel-in-progress: true" in concurrency
-    jobs = workflow_jobs()
-    assert re.findall(r"(?m)^    if: (.*)$", jobs["changes"]) == [VERIFY_EVENT]
-    # Neither checkout nor aggregation should run on the always-scheduled edit-noop.
-    steps = jobs["gate"].split("    steps:\n")[1].split("      - ")[1:]
-    assert steps
-    for step in steps:
-        assert re.findall(r"(?m)^        if: (.*)$", step) == [VERIFY_EVENT]
-    for name, body in jobs.items():
-        if name not in {"changes", "gate"}:
-            assert re.findall(r"(?m)^    if: (.*)$", body)[0].startswith("needs.changes.outputs")
+    assert re.findall(r"(?m)^  cancel-in-progress: (.*)$", concurrency) == [
+        "${{ github.event_name == 'pull_request' }}"
+    ]
+    for name, body in workflow_jobs().items():
+        conditions = re.findall(r"(?m)^    if: (.*)$", body)
+        if name == "changes":
+            assert conditions == []
+        elif name != "gate":
+            assert len(conditions) == 1
+            assert conditions[0].startswith("needs.changes.outputs")
 
 
 def test_events_and_permissions_do_not_bypass_required_checks() -> None:
     text = (ROOT / ".github/workflows/ci.yml").read_text()
-    assert "branches:" not in text
-    assert "types: [opened, reopened, synchronize, edited]" in text
+    events = text.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+    assert re.findall(r"(?m)^  ([a-z_]+):$", events) == [
+        "pull_request",
+        "schedule",
+        "workflow_dispatch",
+    ]
+    assert re.findall(r"(?m)^    branches: (.*)$", events) == ["[main]"]
+    assert re.findall(r"(?m)^    types: (.*)$", events) == [
+        "[opened, reopened, synchronize, ready_for_review, labeled, unlabeled]"
+    ]
+    assert re.findall(r"cron: (.*)$", events, re.MULTILINE) == ['"0 18 * * *"']
+    assert "        type: boolean\n        default: true" in events
+    assert "edited" not in text
     assert "self-hosted" not in text
     assert "contents: read" in text
     assert "pull_request_target" not in text
@@ -137,23 +142,36 @@ def test_events_and_permissions_do_not_bypass_required_checks() -> None:
     assert "LDG/" not in text
 
 
-def test_only_same_numeric_repository_dev_can_promote() -> None:
-    body = workflow_jobs()["changes"]
-    assert "github.base_ref == 'main'" in body
-    assert "github.head_ref != 'dev'" in body
+def test_only_pull_requests_and_main_can_produce_a_passing_check() -> None:
+    text = (ROOT / ".github/workflows/ci.yml").read_text()
+    # Everything except a pull request is graded as a complete run.
+    assert "CI_MODE: ${{ github.event_name == 'pull_request' && 'pull-request' || 'full' }}" in text
+    first_step = workflow_jobs()["changes"].split("    steps:\n", 1)[1].split("      - uses:", 1)[0]
     assert (
-        "github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id" in body
+        "if: github.event_name != 'pull_request' && github.ref != 'refs/heads/main'" in first_step
     )
-    assert "scripts/verify-secrets" in workflow_jobs()["security"]
-    assert "scripts.ci_security" in workflow_jobs()["security"]
-    assert "scripts.ci_public" in workflow_jobs()["security"]
+    assert "run: exit 1" in first_step
+    security = workflow_jobs()["security"]
+    assert "scripts/verify-secrets" in security
+    assert "scripts.ci_security" in security
+    assert "scripts.ci_public" in security
+
+
+def test_docs_job_checks_the_design_map_with_a_pinned_tool() -> None:
+    body = workflow_jobs()["docs"]
+    assert re.findall(r"(?m)^    timeout-minutes: (.*)$", body) == ["5"]
+    assert 'node-version: "24"' in body
+    assert "run: ./scripts/verify-design-map" in body
+    script = (ROOT / "scripts/verify-design-map").read_text()
+    assert re.search(r"(?m)^revision=[0-9a-f]{40}$", script)
+    assert 'rev-parse HEAD) != "$revision"' in script
 
 
 def test_dependabot_tracks_only_actions_and_root_python_lock() -> None:
     text = (ROOT / ".github/dependabot.yml").read_text()
     assert re.findall(r"(?m)^  - package-ecosystem: (.*)$", text) == ["github-actions", "uv"]
     assert re.findall(r"(?m)^    directory: (.*)$", text) == ["/", "/"]
-    assert re.findall(r"(?m)^    target-branch: (.*)$", text) == ["dev", "dev"]
+    assert re.findall(r"(?m)^    target-branch: (.*)$", text) == ["main", "main"]
 
     assert re.findall(r"(?m)^      day: (.*)$", text) == ["tuesday", "wednesday"]
     assert re.findall(r"(?m)^      time: (.*)$", text) == ['"09:00"', '"09:00"']

@@ -23,6 +23,7 @@ JOBS = (
 )
 CODE_JOBS = {"style", "types", "tests", "tests-macos", "package"}
 REQUIRED_JOBS = frozenset({"docs", "security"})
+DESIGN_MAP_PREFIX = ".design-map/"
 ARCHIVE_PREFIXES = (".re0/", "dev-notes/archive/", "devlog/_fin/")
 PROSE_FILES = {
     "AGENTS.md",
@@ -47,7 +48,6 @@ RETAINED_PREFIXES = tuple(
     for area in ("data", "collection", "identity", "metadata")
 )
 SHA = re.compile(r"[0-9a-f]{40}\Z")
-REPO_ID = re.compile(r"[1-9][0-9]*\Z")
 
 
 def git(*args: str, root: Path = Path()) -> bytes:
@@ -61,12 +61,6 @@ def git(*args: str, root: Path = Path()) -> bytes:
         capture_output=True,
         timeout=30,
     ).stdout
-
-
-def repository_id(value: str, *, name: str) -> int:
-    if not REPO_ID.fullmatch(value):
-        raise ValueError(f"{name} must be a numeric repository ID")
-    return int(value)
 
 
 def changed_paths(base: str, head: str, *, root: Path = Path()) -> list[str]:
@@ -101,6 +95,9 @@ def is_prose(path: str) -> bool:
         return False
     if path in PROSE_FILES:
         return True
+    if path.startswith(DESIGN_MAP_PREFIX):
+        # Maps, decisions and evidence are data that only the docs job validates.
+        return path.endswith((".md", ".json"))
     if not path.endswith(".md") or "evidence" in PurePosixPath(path).parts:
         return False
     return path.startswith(("dev-notes/", "devlog/")) or (
@@ -109,7 +106,7 @@ def is_prose(path: str) -> bool:
     )
 
 
-def select_jobs(paths: list[str], *, release: bool = False) -> tuple[dict[str, bool], list[str]]:
+def select_jobs(paths: list[str], *, full: bool = False) -> tuple[dict[str, bool], list[str]]:
     selected: set[str] = set(REQUIRED_JOBS)
     if not paths:
         selected.update(JOBS)
@@ -127,41 +124,35 @@ def select_jobs(paths: list[str], *, release: bool = False) -> tuple[dict[str, b
         else:
             # Shared harness/configuration and unknown inputs have conservative coverage.
             selected.update(JOBS)
-    if release:
+    if full:
         selected.update(JOBS)
     images = ["aas"] if "container" in selected else []
     return {job: job in selected for job in JOBS}, images
 
 
-def selection(  # noqa: PLR0913 -- CI identity and provenance are one boundary
-    base: str,
-    head: str,
-    candidate: str,
-    *,
-    release: bool = False,
-    head_ref: str,
-    base_repo_id: str,
-    head_repo_id: str,
-) -> dict[str, object]:
+def selection(base: str, head: str, candidate: str, *, full: bool = False) -> dict[str, object]:
+    """Bind the job selection to the exact tree this run tests.
+
+    A pull request tests its synthetic merge commit. A full run tests one existing
+    commit, so its base, head and candidate are that same commit.
+    """
     if any(not SHA.fullmatch(value) for value in (base, head, candidate)):
         raise ValueError("candidate inputs must be full commit SHAs")
-    if not head_ref or "\n" in head_ref or "\r" in head_ref:
-        raise ValueError("head ref is required")
-    base_id = repository_id(base_repo_id, name="base repository ID")
-    head_id = repository_id(head_repo_id, name="head repository ID")
-    if release and (head_ref != "dev" or base_id != head_id):
-        raise ValueError("main requires a same-repository numeric ID promotion from dev")
-    parents = git("rev-list", "--parents", "-n", "1", candidate).decode().split()
-    if parents != [candidate, base, head]:
-        raise ValueError("candidate parents do not match the PR base and head; refresh CI")
+    if full:
+        if not base == head == candidate:
+            raise ValueError("a full run tests exactly one commit")
+    else:
+        parents = git("rev-list", "--parents", "-n", "1", candidate).decode().split()
+        if parents != [candidate, base, head]:
+            raise ValueError("candidate parents do not match the PR base and head; refresh CI")
     if git("rev-parse", "HEAD").decode().strip() != candidate:
         raise ValueError("checkout differs from tested candidate")
     merge_base = git("merge-base", base, head).decode().strip()
     paths = changed_paths(merge_base, head)
-    jobs, images = select_jobs(paths, release=release)
+    jobs, images = select_jobs(paths, full=full)
     return {
         "schema": 1,
-        "mode": "release" if release else "dev",
+        "mode": "full" if full else "pull-request",
         "base": base,
         "head": head,
         "merge_base": merge_base,
@@ -177,20 +168,9 @@ def main() -> None:
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
     parser.add_argument("--candidate", required=True)
-    parser.add_argument("--head-ref", required=True)
-    parser.add_argument("--base-repo-id", required=True)
-    parser.add_argument("--head-repo-id", required=True)
-    parser.add_argument("--release", action="store_true")
+    parser.add_argument("--full", action="store_true")
     args = parser.parse_args()
-    result = selection(
-        args.base,
-        args.head,
-        args.candidate,
-        release=args.release,
-        head_ref=args.head_ref,
-        base_repo_id=args.base_repo_id,
-        head_repo_id=args.head_repo_id,
-    )
+    result = selection(args.base, args.head, args.candidate, full=args.full)
     encoded = json.dumps(result, separators=(",", ":"))
     print(encoded)  # noqa: T201 -- CI provenance
     output = os.environ.get("GITHUB_OUTPUT")

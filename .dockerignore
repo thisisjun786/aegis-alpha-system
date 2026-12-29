@@ -3,6 +3,7 @@
 __pycache__
 *.pyc
 .re0
+.design-map
 dev-notes
 tests
 .github
