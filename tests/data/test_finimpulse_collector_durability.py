@@ -6,12 +6,17 @@ credential access, and zero cost.
 
 from __future__ import annotations
 
+import io
 import json
 import socket
 import subprocess
 import sys
 import urllib.error
+import urllib.request
+import urllib.response
 from collections.abc import Mapping
+from email.message import Message
+from http import HTTPStatus
 from pathlib import Path
 
 import pytest
@@ -30,6 +35,7 @@ from finimpulse_collector_support import (
 
 from aegis_alpha.data.finimpulse_collector import (
     CREDENTIAL_REDACTION,
+    ENDPOINT,
     AuthorityReferenceError,
     CollectionResult,
     CollectorError,
@@ -232,12 +238,39 @@ def test_ambiguous_url_error_keeps_the_reservation_charged(
     def ambiguous_failure(*_args: object, **_kwargs: object) -> None:
         raise urllib.error.URLError(TimeoutError("post-send timeout"))
 
-    monkeypatch.setattr("urllib.request.urlopen", ambiguous_failure)
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", ambiguous_failure)
 
     with pytest.raises(TransportFailureError) as failure:
         make_https_transport()({"symbol": "AAPL"}, SYNTHETIC_CREDENTIAL)
 
     assert failure.value.charged is True
+
+
+@pytest.mark.parametrize("status", [HTTPStatus.FOUND, HTTPStatus.SEE_OTHER])
+@pytest.mark.parametrize("location", ["https://other.example/", "http://other.example/"])
+def test_a_redirect_is_kept_as_evidence_and_never_followed(
+    monkeypatch: pytest.MonkeyPatch, status: HTTPStatus, location: str
+) -> None:
+    requested: list[str] = []
+
+    def answer(_handler: object, request: urllib.request.Request) -> urllib.response.addinfourl:
+        requested.append(request.full_url)
+        headers = Message()
+        headers["Location"] = location
+        response = urllib.response.addinfourl(
+            io.BytesIO(b"moved"), headers, request.full_url, status
+        )
+        monkeypatch.setattr(response, "msg", status.phrase, raising=False)
+        return response
+
+    monkeypatch.setattr("urllib.request.HTTPSHandler.https_open", answer)
+    monkeypatch.setattr("urllib.request.HTTPHandler.http_open", answer)
+
+    call = make_https_transport()({"symbol": "AAPL"}, SYNTHETIC_CREDENTIAL)
+
+    assert requested == [ENDPOINT]
+    assert call.http_status == status
+    assert call.body_bytes == b"moved"
 
 
 # AAS008C-R3-F2 — no plaintext credential is ever persisted

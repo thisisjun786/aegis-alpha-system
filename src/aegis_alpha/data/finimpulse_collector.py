@@ -1238,11 +1238,20 @@ def is_retryable_status(status: int) -> bool:
     return status == HTTP_TOO_MANY_REQUESTS or status >= HTTP_SERVER_ERROR_FLOOR
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
+        # Following a redirect would send the bearer credential to another URL.
+        # Declining keeps the 3xx answer as an ordinary HTTP error response.
+        return None
+
+
 def make_https_transport(
     *,
     timeout_seconds: float = 30.0,
 ) -> Transport:
     """Build the live transport. G-A never calls the returned function."""
+
+    opener = urllib.request.build_opener(_NoRedirect)
 
     def transport(body: Mapping[str, object], credential: str) -> RawCall:
         encoded = canonical_json_bytes(dict(body))
@@ -1258,7 +1267,7 @@ def make_https_transport(
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout_seconds) as response:  # noqa: S310
+            with opener.open(request, timeout=timeout_seconds) as response:
                 payload = response.read()
                 status = response.status
                 headers = {
