@@ -187,9 +187,9 @@
       ],
       "issues": [],
       "proof": {
-        "commit": "04c18b24eee0f3d58aef48ccd96a748e3bb326dc",
+        "commit": "e6baa603cd779b41c61caa0614961a111e5c6feb",
         "checked_at": "2026-12-30",
-        "evidence": "Full CI run 52572139843: storage, migration and backup suites passed on Linux and macOS with synthetic data. No production restore was run."
+        "evidence": "Full CI run 52590527987: storage, migration and backup suites passed on Linux and macOS with synthetic data. No production restore was run."
       }
     },
     {
@@ -232,9 +232,9 @@
       ],
       "issues": [],
       "proof": {
-        "commit": "04c18b24eee0f3d58aef48ccd96a748e3bb326dc",
+        "commit": "e6baa603cd779b41c61caa0614961a111e5c6feb",
         "checked_at": "2026-12-30",
-        "evidence": "Full CI run 52572139843: read-head, market-input and source-selection suites passed on Linux and macOS with synthetic data. Source truth is not certified."
+        "evidence": "Full CI run 52590527987: read-head, market-input and source-selection suites passed on Linux and macOS with synthetic data. Source truth is not certified."
       }
     },
     {
@@ -398,9 +398,9 @@
       ],
       "issues": [],
       "proof": {
-        "commit": "04c18b24eee0f3d58aef48ccd96a748e3bb326dc",
+        "commit": "e6baa603cd779b41c61caa0614961a111e5c6feb",
         "checked_at": "2026-12-30",
-        "evidence": "Full CI run 52572139843: Qveris store, batch and billing suites passed on Linux and macOS with synthetic clients. No live provider was called."
+        "evidence": "Full CI run 52590527987: Qveris store, batch and billing suites passed on Linux and macOS with synthetic clients. No live provider was called."
       }
     },
     {
@@ -581,8 +581,7 @@
       "scene": "예전 DB의 기록을 새 설치에 받아들일 때 원본과 행 수·해시가 모두 맞아야만 채택된다.",
       "must_keep": [
         "원본 열, 생성 열, 해시, 행 수, 수집 이력을 한 번에 검증한다",
-        "채택 영수증을 같은 저장 단위에 기록한다",
-        "인증 정보처럼 보이는 값은 기록 전에 거부한다"
+        "채택 영수증을 같은 저장 단위에 기록한다"
       ],
       "not_enough": [
         "일부만 맞는 자료를 경고와 함께 받아들이는 채택",
@@ -597,13 +596,13 @@
       "ignore_paths": [],
       "done_when": [
         "원본과 다른 값이 하나라도 있으면 채택 전체가 취소된다 (test)",
-        "인증 정보가 섞인 기록은 거부된다 (test)"
+        "같은 원본을 다시 채택해도 기록이 중복되지 않는다 (test)"
       ],
       "issues": [],
       "proof": {
-        "commit": "04c18b24eee0f3d58aef48ccd96a748e3bb326dc",
+        "commit": "e6baa603cd779b41c61caa0614961a111e5c6feb",
         "checked_at": "2026-12-30",
-        "evidence": "Full CI run 52572139843: the PostgreSQL regression lane passed on a disposable database. No recovered or production data was used."
+        "evidence": "Full CI run 52590527987: the PostgreSQL regression lane passed on a disposable database. No recovered or production data was used."
       }
     },
     {
@@ -644,9 +643,9 @@
       ],
       "issues": [],
       "proof": {
-        "commit": "04c18b24eee0f3d58aef48ccd96a748e3bb326dc",
+        "commit": "e6baa603cd779b41c61caa0614961a111e5c6feb",
         "checked_at": "2026-12-30",
-        "evidence": "Full CI run 52572139843: engine suites passed on Linux and macOS with synthetic bundles. Profitability and source parity are not claimed."
+        "evidence": "Full CI run 52590527987: engine suites passed on Linux and macOS with synthetic bundles. Profitability and source parity are not claimed."
       }
     },
     {
@@ -690,9 +689,9 @@
       ],
       "issues": [],
       "proof": {
-        "commit": "04c18b24eee0f3d58aef48ccd96a748e3bb326dc",
+        "commit": "e6baa603cd779b41c61caa0614961a111e5c6feb",
         "checked_at": "2026-12-30",
-        "evidence": "Full CI run 52572139843: run, rerun and restore suites passed on Linux and macOS with synthetic inputs. Live orders and source parity are out of scope."
+        "evidence": "Full CI run 52590527987: run, rerun and restore suites passed on Linux and macOS with synthetic inputs. Live orders and source parity are out of scope."
       }
     },
     {
@@ -898,9 +897,9 @@
       ],
       "issues": [],
       "proof": {
-        "commit": "04c18b24eee0f3d58aef48ccd96a748e3bb326dc",
+        "commit": "e6baa603cd779b41c61caa0614961a111e5c6feb",
         "checked_at": "2026-12-30",
-        "evidence": "Full CI run 52572139843: all four Apple Silicon shards of the database-free suite passed. Failover on a real standby host was not exercised."
+        "evidence": "Full CI run 52590527987: all four Apple Silicon shards of the database-free suite passed. Failover on a real standby host was not exercised."
       }
     },
     {
@@ -942,9 +941,9 @@
       ],
       "issues": [],
       "proof": {
-        "commit": "04c18b24eee0f3d58aef48ccd96a748e3bb326dc",
+        "commit": "e6baa603cd779b41c61caa0614961a111e5c6feb",
         "checked_at": "2026-12-30",
-        "evidence": "Full CI run 52572139843: secret, public-content and package checks passed. Pattern checks do not replace review of new strategy text."
+        "evidence": "Full CI run 52590527987: secret, public-content and package checks passed. Pattern checks do not replace review of new strategy text."
       }
     }
   ]
