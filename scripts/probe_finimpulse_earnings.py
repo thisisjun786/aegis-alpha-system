@@ -208,6 +208,13 @@ def request_bodies(symbols: Sequence[str]) -> tuple[dict[str, Any], ...]:
     return tuple(main + pagination)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
+        # Following a redirect would send the bearer credential to another URL.
+        # Declining keeps the 3xx answer as an ordinary HTTP error response.
+        return None
+
+
 def execute_call(body: Mapping[str, object], token: str) -> dict[str, object]:
     encoded_body = canonical_json_bytes(body)
     requested_at = utc_now()
@@ -221,8 +228,9 @@ def execute_call(body: Mapping[str, object], token: str) -> dict[str, object]:
         },
         method="POST",
     )
+    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
+        with opener.open(request, timeout=30) as response:
             response_body = response.read()
             status = response.status
             headers = {
