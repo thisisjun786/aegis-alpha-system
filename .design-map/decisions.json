@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "single-main-workflow",
+      "kind": "changed",
+      "date": "2026-12-30",
+      "title": "main 하나로 개발하고 검사 하나로 합친다",
+      "was": "dev에서 모은 뒤 main으로 승격했고, 두 브랜치가 서로 다른 필수 검사를 썼다.",
+      "now": "짧은 브랜치에서 main으로 바로 합친다. 필수 검사는 CI 하나이고 전체 맥 검사는 매일 밤 돈다.",
+      "item_ids": [
+        "ci/single-main-check"
+      ]
+    },
+    {
+      "id": "adopt-design-map",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "설계 지도를 계획과 결정의 기준으로 쓴다",
+      "now": "새 계획은 카드로 적는다. 기존 설계 계약과 결정 문서의 효력은 그대로이며 비공개 전략 정보는 넣지 않는다.",
+      "item_ids": [
+        "ci/public-private-boundary"
+      ]
+    },
+    {
+      "id": "optional-automated-review",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "자동 리뷰는 병합 조건이 아니다",
+      "now": "자동 리뷰는 참고로 쓰고, 확인된 결함은 누가 찾았든 고친 뒤 합친다.",
+      "item_ids": [
+        "ci/single-main-check"
+      ]
+    },
+    {
+      "id": "scoped-daily-verify",
+      "kind": "decided",
+      "date": "2026-12-06",
+      "title": "매일은 바뀐 부분, 매주는 전체를 검증한다",
+      "now": "매일 유지보수 뒤에는 바뀐 부분만 검증하고, 전체 검증은 매주와 설치·백업·복원 전에 한다.",
+      "item_ids": [
+        "storage/weekly-full-verify"
+      ]
+    },
+    {
+      "id": "kr-adjusted-history-method",
+      "kind": "gate",
+      "date": "2026-12-30",
+      "title": "한국 수정주가를 어떻게 바로잡을지",
+      "now": "분할 때마다 이력을 다시 받을지, 원가격과 기업 행동 자료로 직접 계산할지 정해야 한다.",
+      "item_ids": [
+        "storage/kr-adjusted-history"
+      ]
+    },
+    {
+      "id": "calendar-prior-knowledge-rule",
+      "kind": "gate",
+      "date": "2026-12-30",
+      "title": "거래일을 언제부터 알았다고 볼지",
+      "now": "정기 휴장의 사전 공지 시점과 갑작스러운 휴장의 처리 기준을 정해야 한다.",
+      "item_ids": [
+        "application/calendar-prior-knowledge"
+      ]
+    },
+    {
+      "id": "warned-response-retry-limit",
+      "kind": "gate",
+      "date": "2026-12-30",
+      "title": "경고 응답을 몇 번까지 다시 요청할지",
+      "now": "다시 요청할 조건과 최대 횟수, 그에 따른 사용량 한도를 정해야 한다.",
+      "item_ids": [
+        "data/warned-responses"
+      ]
+    },
+    {
+      "id": "kr-isin-source-choice",
+      "kind": "gate",
+      "date": "2026-12-30",
+      "title": "한국 ISIN을 어느 출처에서 받을지",
+      "now": "공식 출처 후보와 이용 조건을 비교해 하나를 정해야 한다.",
+      "item_ids": [
+        "identity/kr-isin-source"
+      ]
+    },
+    {
+      "id": "strategy-support-acceptance",
+      "kind": "gate",
+      "date": "2026-12-30",
+      "title": "기존 결과 재현을 성공으로 인정할지",
+      "now": "결과는 같지만 실행 번호가 다른 재현을 수용할지 정해야 한다.",
+      "item_ids": [
+        "application/strategy-support-coverage"
+      ]
+    }
+  ]
+}

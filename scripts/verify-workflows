@@ -38,6 +38,6 @@ install_linter zizmor "$zizmor_digest" \
 "$tool_dir/actionlint" -shellcheck='' .github/workflows/*.yml
 "$tool_dir/zizmor" --offline --min-severity=medium --no-progress .github/workflows .github/actions
 # Shell entry points in this lane are also parsed independently of actionlint.
-for script in scripts/verify scripts/verify-lib.sh scripts/verify-lane-* scripts/verify-workflows; do
+for script in scripts/verify scripts/verify-lib.sh scripts/verify-lane-* scripts/verify-workflows scripts/verify-design-map; do
   bash -n "$script"
 done

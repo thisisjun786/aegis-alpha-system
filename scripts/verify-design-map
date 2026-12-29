@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Check .design-map/ with the pinned design-map CLI. Writes nothing to the checkout.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+repository=https://github.com/thisisjun786/design-map
+revision=2a935767973ed2a197b73e2ef9b2da1b78d09f30
+
+command -v node >/dev/null || { echo "verify-design-map: node 22 or newer is required" >&2; exit 1; }
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+
+git init --quiet "$temp/tool"
+for attempt in 1 2 3; do
+  if git -C "$temp/tool" fetch --quiet --depth 1 --no-tags "$repository" "$revision"; then break; fi
+  if [[ $attempt == 3 ]]; then
+    echo "verify-design-map: cannot fetch the pinned design-map revision" >&2
+    exit 1
+  fi
+  sleep 2
+done
+git -C "$temp/tool" checkout --quiet --detach FETCH_HEAD
+if [[ $(git -C "$temp/tool" rev-parse HEAD) != "$revision" ]]; then
+  echo "verify-design-map: fetched revision differs from the pin" >&2
+  exit 1
+fi
+
+cli=(node "$temp/tool/bin/design-map.mjs")
+doc="$temp/DESIGN-MAP.md"
+"${cli[@]}" check --dir .
+"${cli[@]}" build --dir . --out "$temp/site" --write-doc --doc "$doc"
+"${cli[@]}" check --dir . --check-doc --doc "$doc"

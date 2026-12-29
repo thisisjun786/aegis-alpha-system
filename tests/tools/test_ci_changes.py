@@ -61,11 +61,44 @@ def test_selection(paths: list[str], expected: set[str], images: list[str]) -> N
     assert selected_images == images
 
 
-def test_release_never_uses_docs_shortcut() -> None:
-    jobs, images = ci_changes.select_jobs(["POLICY.md"], release=True)
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".design-map/map.json",
+        ".design-map/decisions.json",
+        ".design-map/POLICY.md",
+        ".design-map/evidence/source.json",
+    ],
+)
+def test_design_map_documents_are_prose(path: str) -> None:
+    jobs, images = ci_changes.select_jobs([path])
+    assert {job for job, flag in jobs.items() if flag} == {"docs", "security"}
+    assert images == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".design-map/tool.py",
+        ".design-map/evidence/run.sh",
+        ".design-map/map.json.mjs",
+        ".design-map",
+        ".design-mapper/map.json",
+        "config/map.json",
+        "scripts/verify-design-map",
+    ],
+)
+def test_other_files_near_the_design_map_select_full_coverage(path: str) -> None:
+    jobs, images = ci_changes.select_jobs([path])
     assert all(jobs.values())
     assert images == ["aas"]
-    _, shared_images = ci_changes.select_jobs(["src/aegis_alpha/data/contracts.py"], release=True)
+
+
+def test_full_run_never_uses_docs_shortcut() -> None:
+    jobs, images = ci_changes.select_jobs(["POLICY.md"], full=True)
+    assert all(jobs.values())
+    assert images == ["aas"]
+    _, shared_images = ci_changes.select_jobs(["src/aegis_alpha/data/contracts.py"], full=True)
     assert shared_images == ["aas"]
 
 
@@ -145,9 +178,8 @@ def test_candidate_and_outputs_bind_both_parents(
     )
     candidate = ci_changes.git("rev-parse", "HEAD", root=tmp_path).decode().strip()
     monkeypatch.chdir(tmp_path)
-    result = ci_changes.selection(
-        base, head, candidate, head_ref="feature", base_repo_id="11", head_repo_id="12"
-    )
+    result = ci_changes.selection(base, head, candidate)
+    assert result["mode"] == "pull-request"
     assert result["base"] == base
     assert result["head"] == head
     assert result["candidate"] == candidate
@@ -156,37 +188,34 @@ def test_candidate_and_outputs_bind_both_parents(
     assert jobs["tests"] is False
     assert jobs["tests-macos"] is False
     with pytest.raises(ValueError, match="parents"):
-        ci_changes.selection(
-            head, base, candidate, head_ref="feature", base_repo_id="11", head_repo_id="12"
-        )
+        ci_changes.selection(head, base, candidate)
     with pytest.raises(ValueError, match="parents"):
-        ci_changes.selection(
-            base, head, head, head_ref="feature", base_repo_id="11", head_repo_id="12"
-        )
+        ci_changes.selection(base, head, head)
+    # A pull request cannot pass off a single commit as its merge candidate.
+    with pytest.raises(ValueError, match="parents"):
+        ci_changes.selection(candidate, candidate, candidate)
 
 
-@pytest.mark.parametrize(
-    ("head_ref", "base_id", "head_id"),
-    [
-        ("feature", "11", "11"),
-        ("dev", "11", "12"),
-        ("dev", "name/repo", "name/repo"),
-        ("dev", "", ""),
-    ],
-)
-def test_release_rejects_wrong_branch_or_repository_identity(
-    head_ref: str, base_id: str, head_id: str
+def test_full_run_binds_one_checked_out_commit_and_selects_every_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with pytest.raises(ValueError, match=r"numeric|same-repository"):
-        ci_changes.selection(
-            "a" * 40,
-            "b" * 40,
-            "c" * 40,
-            release=True,
-            head_ref=head_ref,
-            base_repo_id=base_id,
-            head_repo_id=head_id,
-        )
+    ci_changes.git("init", "-q", root=tmp_path)
+    (tmp_path / "POLICY.md").write_text("# Policy\n")
+    first = commit(tmp_path)
+    (tmp_path / "POLICY.md").write_text("# Policy\n\nUpdated.\n")
+    head = commit(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = ci_changes.selection(head, head, head, full=True)
+    assert result["mode"] == "full"
+    assert result["candidate"] == head
+    jobs = result["jobs"]
+    assert isinstance(jobs, dict)
+    assert all(jobs.values())
+    assert result["images"] == ["aas"]
+    with pytest.raises(ValueError, match="exactly one commit"):
+        ci_changes.selection(first, head, head, full=True)
+    with pytest.raises(ValueError, match="checkout differs"):
+        ci_changes.selection(first, first, first, full=True)
 
 
 @pytest.mark.parametrize(

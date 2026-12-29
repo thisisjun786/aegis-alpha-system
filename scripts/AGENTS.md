@@ -4,9 +4,9 @@ Follow [POLICY.md](../POLICY.md) for CI composition and local verification scope
 
 The verification scripts run on Linux x86-64 and Apple Silicon macOS ([decision 0018](../dev-notes/decisions/0018-macos-support.md)). CI runs the database-free test lane on both: the `tests` job on `ubuntu-24.04` and the `tests-macos` job on GitHub-hosted `macos-15` (arm64). The PostgreSQL `database` lane and every other job run on Linux only.
 
-Use one `AAS_TEST_SCOPE=macos-core` shard (`macos_core and not database`) for development and stacked PRs on macOS. Omit the variable or use `full` for Linux and for all four release macOS shards. Reject empty or unknown scopes. Keep macOS timings in `tests/shard_weights.darwin.json` separate from Linux.
+Use one `AAS_TEST_SCOPE=macos-core` shard (`macos_core and not database`) for PRs on macOS. Omit the variable or use `full` for Linux and for all four macOS shards of nightly and full manual runs. Reject empty or unknown scopes. Keep macOS timings in `tests/shard_weights.darwin.json` separate from Linux.
 
-An edit without a base change skips selection and runs only `edit-noop`. All other events aggregate as `dev-gate` for `dev`, `release-gate` for `main` or `stack-gate` otherwise. Use auto-merge only into `dev`, never for release promotions.
+Every run aggregates into one required check named `CI`. PR runs grade the selected jobs (`--mode pull-request`); nightly and manual runs on `main` require every job (`--mode full`).
 
 ## Current entry points
 
@@ -23,7 +23,8 @@ An edit without a base change skips selection and runs only `edit-noop`. All oth
 | `verify_installed_scenario.py` | Registration, run, re-read, backup, restore, refusal and recovery against the installed wheel; `seed` under the development interpreter, `scenario` under the installed one |
 | `verify-lane-container aas` | Build the selected image and smoke it with no network, host mounts, provider calls or server startup |
 | `verify-workflows` | Checksum-pinned actionlint and offline zizmor (medium severity and above) on Linux x86-64 and macOS arm64, plus shell syntax checks |
-| `python3 -m scripts.ci_changes` | Complete PR diff selection and candidate parent/tree provenance; see `--help` |
+| `verify-design-map` | Design-map schema, live-path and temporary-summary checks with the design-map CLI at a pinned commit; needs Node 22 or newer and network access |
+| `python3 -m scripts.ci_changes` | Complete PR diff selection, or full selection with `--full`, and candidate parent/tree provenance; see `--help` |
 | `python3 -m scripts.ci_gate` | Strict result aggregation, without dependency setup or test execution |
 | `python3 -m scripts.ci_docs` | Changed-document links, removed-document references, whitespace and conflict markers |
 | `python3 -m scripts.ci_public` | Candidate/distribution checks for private payloads and operating locations |

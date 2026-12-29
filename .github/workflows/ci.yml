@@ -2,26 +2,35 @@ name: AAS CI
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, edited]
+    branches: [main]
+    # Title and body edits do not start a run.
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
+  schedule:
+    # Nightly full coverage of main at 03:00 KST.
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run all four macOS shards instead of the focused macos-core shard
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  # One group per PR: a new head or a retarget replaces the obsolete run. A title or body
-  # edit that keeps the base runs in its own `-edit` group, so it never cancels the run a
-  # push started. Only the edit-noop check runs in this group.
-  group: aas-ci-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.base && '-edit' || '' }}
-  cancel-in-progress: true
+  # A newer event on one PR replaces its obsolete run. Runs on main keep their own group.
+  group: aas-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  BASE_SHA: ${{ github.event.pull_request.base.sha }}
-  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
   CANDIDATE_SHA: ${{ github.sha }}
+  CI_MODE: ${{ github.event_name == 'pull_request' && 'pull-request' || 'full' }}
 
 jobs:
   changes:
-    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
@@ -37,8 +46,9 @@ jobs:
       docs: ${{ steps.select.outputs['docs'] }}
       security: ${{ steps.select.outputs['security'] }}
     steps:
-      - name: Require same-repository numeric ID promotion from dev into main
-        if: github.base_ref == 'main' && (github.head_ref != 'dev' || github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id)
+      # A passing `CI` on a branch head must come from its pull request, never a manual run.
+      - name: Accept scheduled and manual runs on main only
+        if: github.event_name != 'pull_request' && github.ref != 'refs/heads/main'
         run: exit 1
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
@@ -47,18 +57,11 @@ jobs:
           persist-credentials: false
       - name: Select checks and record tested tree
         id: select
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          HEAD_REF: ${{ github.head_ref }}
-          BASE_REPO_ID: ${{ github.event.pull_request.base.repo.id }}
-          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
         run: |
           args=()
-          if [[ "$BASE_REF" == main ]]; then args+=(--release); fi
+          if [[ "$CI_MODE" == full ]]; then args+=(--full); fi
           python3 -m scripts.ci_changes --base "$BASE_SHA" --head "$HEAD_SHA" \
-            --candidate "$CANDIDATE_SHA" --head-ref "$HEAD_REF" \
-            --base-repo-id "$BASE_REPO_ID" --head-repo-id "$HEAD_REPO_ID" \
-            "${args[@]}"
+            --candidate "$CANDIDATE_SHA" "${args[@]}"
 
   style:
     needs: changes
@@ -137,14 +140,15 @@ jobs:
     needs: changes
     if: needs.changes.outputs['tests-macos'] == 'true'
     name: tests-macos (${{ matrix.shard }}/${{ strategy.job-total }})
-    # Run standby checks on development PRs and the full suite for releases (decision 0018).
+    # PRs run the focused standby checks; nightly and full manual runs cover the whole
+    # database-free suite (decision 0018).
     # Temporary stores stay on the runner's APFS disk, as on a standby host.
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(github.base_ref == 'main' && '[1,2,3,4]' || '[1]') }}
+        shard: ${{ fromJSON((github.event_name == 'schedule' || inputs.full) && '[1,2,3,4]' || '[1]') }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
@@ -155,7 +159,7 @@ jobs:
           profile: full
       - run: ./scripts/verify-lane-test
         env:
-          AAS_TEST_SCOPE: ${{ github.base_ref == 'main' && 'full' || 'macos-core' }}
+          AAS_TEST_SCOPE: ${{ (github.event_name == 'schedule' || inputs.full) && 'full' || 'macos-core' }}
           AAS_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           # One worker per runner CPU; every macOS shard must use the same budget.
           AAS_TEST_WORKERS: 3
@@ -217,7 +221,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
@@ -228,6 +232,12 @@ jobs:
         run: |
           merge_base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
           python3 -m scripts.ci_docs --base "$merge_base" --head "$HEAD_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Validate the design map and a temporary summary
+        run: ./scripts/verify-design-map
 
   security:
     needs: changes
@@ -247,20 +257,17 @@ jobs:
           python3 -m scripts.ci_public
 
   gate:
-    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'edit-noop' || github.base_ref == 'main' && 'release-gate' || github.base_ref == 'dev' && 'dev-gate' || 'stack-gate' }}
+    name: CI
     if: always()
     needs: [changes, style, types, tests, tests-macos, database, package, container, docs, security]
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
-        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Aggregate results only
-        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
-          CI_MODE: ${{ github.base_ref == 'main' && 'release' || 'dev' }}
         run: python3 -m scripts.ci_gate --mode "$CI_MODE"

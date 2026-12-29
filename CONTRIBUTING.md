@@ -1,7 +1,7 @@
 # Contributing to AAS
 
-Read [POLICY.md](POLICY.md) for integration and release rules. Normal changes use
-a short-lived branch and a pull request into `dev`. Keep the problem, resulting
+Read [POLICY.md](POLICY.md) for integration and release rules. Changes use
+a short-lived branch and a pull request into `main`. Keep the problem, resulting
 behavior, checks and remaining risks clear. Human review count is zero; automated
 review is advisory. Confirmed defects still need resolution.
 
@@ -37,5 +37,5 @@ revision, license, modifications and relevant behavior checks. Preserve existing
 notices. Contributions to AAS-authored code use [Apache-2.0](LICENSE); third-party
 terms remain in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Security reports follow [SECURITY.md](SECURITY.md). A successful development gate
+Security reports follow [SECURITY.md](SECURITY.md). A successful `CI` check
 does not authorize a release, deployment, provider call or data migration.

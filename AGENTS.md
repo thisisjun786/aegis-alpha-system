@@ -2,6 +2,17 @@
 
 [POLICY.md](POLICY.md) owns branch, merge, CI, review and local-work rules. Product decisions live in [architecture](dev-notes/architecture.md) and the [decision index](dev-notes/decisions/README.md); [Decision 0015](dev-notes/decisions/0015-research-engine-product-boundary.md) sets the product boundary and [Decision 0012](dev-notes/decisions/0012-retire-legacy-runtime.md) the retirement boundary. [dev-notes/operations.md](dev-notes/operations.md) owns runnable commands and their authorization scope. Read the nearest directory instructions before changing an area.
 
+## Language
+
+Write all GitHub issues and comments, pull request titles and descriptions, commit messages, code, and new public documentation in English. Korean is allowed only in human-facing maps and decision records under `.design-map/` and in chat replies to the user. Existing Korean documents keep their language until a change translates the whole document.
+
+## Design map (single source of truth)
+
+- Module intent, planned work, acceptance criteria and decision history live in [`.design-map/map.json`](.design-map/map.json) and [`.design-map/decisions.json`](.design-map/decisions.json), under the rules in [`.design-map/POLICY.md`](.design-map/POLICY.md). Contracts in `dev-notes/design/` and records in `dev-notes/decisions/` stay authoritative; cards cite them.
+- Before implementing a mapped item, confirm `dialogue: aligned`, read its card (`design-map brief <id> --agent`, or `map.json` directly) and satisfy its Pre-Code Gate. Edit only its `live_paths`. Keep completed cards as `verified`; never delete them.
+- After changing `.design-map/`, run `./scripts/verify-design-map`. Do not commit a generated `docs/DESIGN-MAP.md`.
+- Never put private strategy names, weights, thresholds, performance or holdings in `.design-map/` or in a design-map hub draft.
+
 ## Judgment
 
 - Identify one useful outcome and the smallest checks that establish it. Make routine reversible choices without asking again.

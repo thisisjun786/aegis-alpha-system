@@ -8,13 +8,12 @@ security and verifier behavior. Provider-neutral JSON fixtures are synthetic.
 The root `conftest.py` owns network, home, data-root and disposable DB isolation.
 
 ## CONVENTIONS
-- Mark standby-sensitive tests with `macos_core`. Development and stacked PRs run
-  one macOS shard with `AAS_TEST_SCOPE=macos-core` and the full Linux suite when
-  selected. Releases run four full macOS shards. Both scopes exclude `database`.
+- Mark standby-sensitive tests with `macos_core`. PRs run one macOS
+  shard with `AAS_TEST_SCOPE=macos-core` and the full Linux suite when selected.
+  Nightly and full manual runs use four full macOS shards. Both scopes exclude `database`.
   Keep platform-specific tests covered and justify any CI-text-only exceptions.
-- Workflow tests cover `edit-noop` for edits without a base change, `dev-gate` for
-  `dev`, `release-gate` for `main` and `stack-gate` otherwise. Only PRs into `dev`
-  may use auto-merge. Run `scripts/verify-workflows` for actionlint and zizmor.
+- Workflow tests cover the single required `CI` check, its events and the nightly
+  full run. Run `scripts/verify-workflows` for actionlint and zizmor.
 - **PostgreSQL tests are `database`** (current contracts; decisions 0010/0012).
   `tests/conftest.py` tags every test whose fixture closure includes `test_database`; a test
   that opens PostgreSQL any other way must carry `@pytest.mark.database` itself.

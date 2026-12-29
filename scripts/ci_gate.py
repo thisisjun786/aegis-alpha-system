@@ -54,15 +54,15 @@ def validate_selection(value: object, mode: str) -> dict[str, bool]:  # noqa: C9
         raise ValueError("inconsistent image or required job selection")
     if jobs["tests-macos"] != jobs["tests"]:
         raise ValueError("database-free tests must run on Linux and macOS together")
-    if mode == "release" and not all(jobs.values()):
-        raise ValueError("release coverage is incomplete")
+    if mode == "full" and not all(jobs.values()):
+        raise ValueError("full coverage is incomplete")
     return jobs
 
 
 def aggregate(  # noqa: C901 -- keep fail-closed prerequisite checks together
     needs: object, *, mode: str, expected_shas: dict[str, str] | None = None
 ) -> None:
-    if mode not in ("dev", "release"):
+    if mode not in ("pull-request", "full"):
         raise ValueError("unknown gate mode")
     prerequisites = json_object(needs)
     if set(prerequisites) != {"changes", *JOBS}:
@@ -92,7 +92,7 @@ def aggregate(  # noqa: C901 -- keep fail-closed prerequisite checks together
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("dev", "release"), required=True)
+    parser.add_argument("--mode", choices=("pull-request", "full"), required=True)
     args = parser.parse_args()
     aggregate(
         json.loads(os.environ["CI_NEEDS"]),
@@ -103,7 +103,7 @@ def main() -> None:
             "candidate": os.environ["CANDIDATE_SHA"],
         },
     )
-    print(f"{args.mode}-gate: all selected jobs succeeded")  # noqa: T201 -- CI result
+    print(f"CI ({args.mode}): all selected jobs succeeded")  # noqa: T201 -- CI result
 
 
 if __name__ == "__main__":
