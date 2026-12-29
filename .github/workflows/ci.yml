@@ -10,7 +10,7 @@ permissions:
 concurrency:
   # One group per PR: a new head or a retarget replaces the obsolete run. A title or body
   # edit that keeps the base runs in its own `-edit` group, so it never cancels the run a
-  # push started; it still runs, because a skipped gate would satisfy the required check.
+  # push started. Only the edit-noop check runs in this group.
   group: aas-ci-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.base && '-edit' || '' }}
   cancel-in-progress: true
 
@@ -21,6 +21,7 @@ env:
 
 jobs:
   changes:
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
@@ -39,7 +40,7 @@ jobs:
       - name: Require same-repository numeric ID promotion from dev into main
         if: github.base_ref == 'main' && (github.head_ref != 'dev' || github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id)
         run: exit 1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -65,7 +66,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -81,7 +82,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -103,7 +104,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -136,16 +137,16 @@ jobs:
     needs: changes
     if: needs.changes.outputs['tests-macos'] == 'true'
     name: tests-macos (${{ matrix.shard }}/${{ strategy.job-total }})
-    # The same database-free lane on the Apple Silicon standby platform (decision 0018).
+    # Run standby checks on development PRs and the full suite for releases (decision 0018).
     # Temporary stores stay on the runner's APFS disk, as on a standby host.
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(github.base_ref == 'main' && '[1,2,3,4]' || '[1]') }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -154,9 +155,19 @@ jobs:
           profile: full
       - run: ./scripts/verify-lane-test
         env:
+          AAS_TEST_SCOPE: ${{ github.base_ref == 'main' && 'full' || 'macos-core' }}
           AAS_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           # One worker per runner CPU; every macOS shard must use the same budget.
           AAS_TEST_WORKERS: 3
+          PYTEST_ADDOPTS: --test-durations-out=${{ runner.temp }}/durations-${{ matrix.shard }}.json
+      - name: Publish measured test durations
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-durations-macos-${{ matrix.shard }}
+          path: ${{ runner.temp }}/durations-${{ matrix.shard }}.json
+          retention-days: 14
+          overwrite: true
 
   # PostgreSQL regression runs on Linux only; macOS runs no `database` tests (decision 0018).
   database:
@@ -165,7 +176,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -180,7 +191,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -195,7 +206,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -208,7 +219,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -224,7 +235,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -236,17 +247,19 @@ jobs:
           python3 -m scripts.ci_public
 
   gate:
-    name: ${{ github.base_ref == 'main' && 'release-gate' || 'dev-gate' }}
+    name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'edit-noop' || github.base_ref == 'main' && 'release-gate' || github.base_ref == 'dev' && 'dev-gate' || 'stack-gate' }}
     if: always()
     needs: [changes, style, types, tests, tests-macos, database, package, container, docs, security]
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 + changelog
+        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Aggregate results only
+        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
           CI_MODE: ${{ github.base_ref == 'main' && 'release' || 'dev' }}

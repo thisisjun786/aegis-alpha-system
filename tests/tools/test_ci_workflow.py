@@ -5,6 +5,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
+from tests.sharding import lane_files
+
+PURE_EDIT = "github.event.action == 'edited' && !github.event.changes.base"
+VERIFY_EVENT = "${{ !(" + PURE_EDIT + ") }}"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -16,7 +22,10 @@ def workflow_jobs() -> dict[str, str]:
 
 def test_required_gate_aggregates_all_jobs() -> None:
     body = workflow_jobs()["gate"]
-    assert "name: ${{ github.base_ref == 'main' && 'release-gate' || 'dev-gate' }}" in body
+    assert re.findall(r"(?m)^    name: (.*)$", body) == [
+        "${{ " + PURE_EDIT + " && 'edit-noop' || github.base_ref == 'main' && 'release-gate' || "
+        "github.base_ref == 'dev' && 'dev-gate' || 'stack-gate' }}"
+    ]
     assert re.findall(r"(?m)^    if: (.*)$", body) == ["always()"]
     assert re.findall(r"(?m)^    needs: (.*)$", body) == [
         "[changes, style, types, tests, tests-macos, database, package, container, docs, security]",
@@ -69,11 +78,8 @@ def test_database_free_tests_also_run_on_apple_silicon_macos() -> None:
     body = jobs["tests-macos"]
     assert re.findall(r"(?m)^    runs-on: (.*)$", body) == ["macos-15"]
     assert "fail-fast: false" in body
-    shards = re.findall(r"(?m)^        shard: \[(.*)\]$", body)
-    assert len(shards) == 1
-    assert [int(value) for value in shards[0].split(",")] == list(
-        range(1, len(shards[0].split(",")) + 1)
-    )
+    assert "shard: ${{ fromJSON(github.base_ref == 'main' && '[1,2,3,4]' || '[1]') }}" in body
+    assert "AAS_TEST_SCOPE: ${{ github.base_ref == 'main' && 'full' || 'macos-core' }}" in body
     assert "AAS_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}" in body
     assert re.search(r"(?m)^          AAS_TEST_WORKERS: [1-9][0-9]*$", body)
     assert "run: ./scripts/verify-lane-test" in body
@@ -82,14 +88,15 @@ def test_database_free_tests_also_run_on_apple_silicon_macos() -> None:
     assert re.findall(r"(?m)^    runs-on: (.*)$", jobs["database"]) == ["ubuntu-24.04"]
 
 
-def test_shards_publish_their_measured_durations() -> None:
-    body = workflow_jobs()["tests"]
+@pytest.mark.parametrize(("job", "suffix"), [("tests", ""), ("tests-macos", "macos-")])
+def test_shards_publish_their_measured_durations(job: str, suffix: str) -> None:
+    body = workflow_jobs()[job]
     durations = "${{ runner.temp }}/durations-${{ matrix.shard }}.json"
     assert f"PYTEST_ADDOPTS: --test-durations-out={durations}" in body
     upload = body.split("- name: Publish measured test durations\n", 1)[1]
     assert re.findall(r"(?m)^        if: (.*)$", upload) == ["always()"]
     assert re.search(r"(?m)^        uses: actions/upload-artifact@[0-9a-f]{40} # v", upload)
-    assert "name: test-durations-${{ matrix.shard }}" in upload
+    assert "name: test-durations-" + suffix + "${{ matrix.shard }}" in upload
     assert f"path: {durations}" in upload
     assert re.search(r"(?m)^          retention-days: [0-9]+$", upload)
 
@@ -104,10 +111,16 @@ def test_body_edits_run_in_their_own_group_without_cancelling_the_push_run() -> 
         )
     ]
     assert "  cancel-in-progress: true" in concurrency
-    # An edit run still runs every job: a skipped gate would satisfy the required check.
-    for job, body in workflow_jobs().items():
-        assert "github.event.action" not in body, job
-        assert "github.event.changes" not in body, job
+    jobs = workflow_jobs()
+    assert re.findall(r"(?m)^    if: (.*)$", jobs["changes"]) == [VERIFY_EVENT]
+    # Neither checkout nor aggregation should run on the always-scheduled edit-noop.
+    steps = jobs["gate"].split("    steps:\n")[1].split("      - ")[1:]
+    assert steps
+    for step in steps:
+        assert re.findall(r"(?m)^        if: (.*)$", step) == [VERIFY_EVENT]
+    for name, body in jobs.items():
+        if name not in {"changes", "gate"}:
+            assert re.findall(r"(?m)^    if: (.*)$", body)[0].startswith("needs.changes.outputs")
 
 
 def test_events_and_permissions_do_not_bypass_required_checks() -> None:
@@ -141,3 +154,35 @@ def test_dependabot_tracks_only_actions_and_root_python_lock() -> None:
     assert re.findall(r"(?m)^  - package-ecosystem: (.*)$", text) == ["github-actions", "uv"]
     assert re.findall(r"(?m)^    directory: (.*)$", text) == ["/", "/"]
     assert re.findall(r"(?m)^    target-branch: (.*)$", text) == ["dev", "dev"]
+
+    assert re.findall(r"(?m)^      day: (.*)$", text) == ["tuesday", "wednesday"]
+    assert re.findall(r"(?m)^      time: (.*)$", text) == ['"09:00"', '"09:00"']
+    assert re.findall(r"(?m)^      timezone: (.*)$", text) == ["Asia/Seoul", "Asia/Seoul"]
+    assert re.findall(r"(?m)^    open-pull-requests-limit: (.*)$", text) == ["1", "3"]
+    assert 'actions:\n        patterns: ["*"]' in text
+    assert 'dev-tools:\n        patterns: ["ruff", "ty", "pytest*"]' in text
+
+
+def test_external_actions_have_reviewable_pins() -> None:
+    for path in (ROOT / ".github").rglob("*.y*ml"):
+        for action in re.findall(r"(?m)^\s*(?:- )?uses: (.*)$", path.read_text()):
+            if not action.startswith("./"):
+                assert re.fullmatch(r"[^@ ]+@[0-9a-f]{40} # v\d+.*", action), (path, action)
+    assert "run: ./scripts/verify-workflows" in workflow_jobs()["style"]
+    assert '"$tool_dir/zizmor" --offline' in (ROOT / "scripts/verify-workflows").read_text()
+
+
+def test_platform_specific_files_have_runnable_macos_core_tests() -> None:
+    # This file only inspects CI configuration and names darwin in the guard itself.
+    ci_text_only = {"tests/tools/test_ci_workflow.py"}
+    platform_files = {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "tests").rglob("test_*.py")
+        if re.search(r"sys\.platform|darwin", path.read_text(), re.IGNORECASE)
+    }
+    # The platform switch in the shared lock observer runs through both CLI modules.
+    required = (platform_files - ci_text_only) | {
+        "tests/application/test_data_cli_inputs.py",
+        "tests/application/test_data_cli_registration.py",
+    }
+    assert lane_files(required, selection="macos_core and not database") == required
