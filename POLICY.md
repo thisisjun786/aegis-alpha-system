@@ -15,7 +15,7 @@ This file is the repository's development policy. [AGENTS.md](AGENTS.md) is the 
 
 Use a short-lived `<tool>/<change>` branch and a PR into `dev`. Keep one coherent outcome per PR: large enough to verify together, small enough to explain and revert. Do not split by agent role or file count. Use dependent PRs only when each intermediate state is valid and independently useful.
 
-A `dev` PR is ready to merge when it is not a draft, its current head has a successful required gate, GitHub reports no conflicts, conversations are resolved, and no confirmed material defect remains. Routine integration needs no additional owner confirmation. Respect an explicit review-only request or merge hold. Use an expected-head check when merging so a newly pushed commit cannot inherit a previous decision.
+A `dev` PR is ready to merge when it is not a draft, its current head has a successful required gate, GitHub reports no conflicts, conversations are resolved, and no confirmed material defect remains. Routine integration needs no additional owner confirmation. Repository auto-merge (`allow_auto_merge`) may be used only for PRs targeting `dev`. Never queue auto-merge for a release promotion. Respect an explicit review-only request or merge hold. Use an expected-head check when merging so a newly pushed commit cannot inherit a previous decision.
 
 Required human approvals are zero. Automated review is optional and has no mandatory waiting period. Triage useful findings; fix confirmed material defects regardless of who found them, and explain rejected findings. Do not manufacture approval rounds, mandatory issue links, per-PR planning documents, or draft-to-ready evidence rituals.
 
@@ -27,14 +27,15 @@ Neither branch accepts direct pushes, force-pushes, or protection bypasses. A pa
 
 **Run independent checks as sibling jobs. Keep the required gate as a small result aggregator.** A gate must not install the application, rerun tests, or invoke the full verifier after its prerequisite jobs have already done the work.
 
-The target graph is `changes -> selected jobs in parallel -> dev-gate / release-gate`. Jobs depend on another job only when they consume its output. A package build does not wait for unrelated tests; a consumer that tests a built artifact does wait for its producer.
+The target graph is `changes -> selected jobs in parallel -> dev-gate / release-gate / stack-gate`. Jobs depend on another job only when they consume its output. A package build does not wait for unrelated tests; a consumer that tests a built artifact does wait for its producer.
 
 | Job | Responsibility | Environment |
 |---|---|---|
 | `changes` | Select checks from the complete PR diff and record the selection | Lightweight runner; no project installation |
-| `style` | Formatting and linting, including relevant shell/workflow validation | Only the required check tools |
+| `style` | Formatting and linting, including shell syntax, actionlint and zizmor | Only the required check tools |
 | `types` | Type checking | Locked Python development environment |
 | `tests` | All database-free application and retained-code tests, as deterministic file shards on separate runners | Isolated memory-backed temporary data per shard; no PostgreSQL |
+| `tests-macos` | Whenever `tests` runs, one `macos-core` shard for development and stacks, four full shards for releases | Apple Silicon, disposable APFS stores |
 | `database` | Retained PostgreSQL regression tests | Its own disposable database and runner |
 | `package` | Build the Python package and smoke-test the installed artifact | Clean build/install directories |
 | `container` | Build and smoke-test affected runtime images | Disposable image/container state |
@@ -68,7 +69,7 @@ Do not use workflow-level path filtering to suppress a required check. The workf
 
 ### Release coverage
 
-The release gate requires `security`, `style`, `types`, all database-free tests, retained PostgreSQL regression, package build/install smoke, AAS image build/CLI smoke, and documentation validation. It never uses the dev docs-only shortcut. The AAS CLI is the only supported runtime image.
+The release gate requires `security`, `style`, `types`, all database-free tests on Linux and macOS, retained PostgreSQL regression, package build/install smoke, AAS image build/CLI smoke, and documentation validation. It never uses the dev docs-only shortcut. The AAS CLI is the only supported runtime image.
 
 Verify the combined result of the current promotion head and target `main`, and record both SHAs and the tested tree. If either input changes, refresh the candidate and gate before promotion. Do not infer DB restoration, provider readiness, strategy profitability, or order safety from these checks.
 
@@ -78,7 +79,7 @@ Keep retained data and persistence regression while its compatibility contracts 
 
 ### Aggregation and failure handling
 
-Run the aggregator with `always()` and include the classifier and every potentially selected job in `needs`. Require classifier success and `success` for every selected job. Permit `skipped` only when the successful classifier explicitly excluded that job. A missing result, unexpected skip, failure, or cancellation is not a pass. Never use blanket `continue-on-error` or `|| true` for required checks.
+For every verification run, run the aggregator with `always()` and include the classifier and every potentially selected job in `needs`. Require classifier success and `success` for every selected job. Permit `skipped` only when the successful classifier explicitly excluded that job. A missing result, unexpected skip, failure, or cancellation is not a pass. Never use blanket `continue-on-error` or `|| true` for required checks.
 
 The aggregator does no verification work beyond checking results. Keep the required check names stable even when the internal job layout changes. Test the classifier and aggregator with docs-only, mixed, renamed, deleted, unknown, failed, skipped, and cancelled cases when changing CI logic.
 
@@ -87,8 +88,8 @@ The aggregator does no verification work beyond checking results. Keep the requi
 - Prepare dependencies once **per selected job**. Reuse download/build caches keyed by the relevant OS, architecture, runtime, and lock inputs. Share setup code, not a mutable `.venv`, database, or working directory between runners. Cache artifacts, not previous test verdicts.
 - Bundle short checks with similar setup costs, starting with format and lint. Separate long tests, DB work, and image builds. Parallelize independent jobs instead of chaining them through a single shell dispatcher.
 - Keep shared-fixture tests serial within a job. Separate PostgreSQL and database-free jobs may run concurrently because their state is isolated. The `tests` job is a matrix of file shards, each on its own runner with its own temporary data; every shard computes the same partition from measured file weights, so the shards together run exactly the unsharded selection and a whole file stays in one shard. Size the shard count so each shard finishes in at most half of its timeout. Add shards or in-job pytest workers only after measuring the bottleneck; in-job workers additionally require proven fixture isolation.
-- Start with the supported Linux/Python environment. Add OS, Python-version, or database-version matrix entries only to cover an actual support commitment. Reuse setup code when a matrix becomes necessary.
-- Cancel obsolete runs for the same PR and gate when a new head arrives or the base changes. A title or body edit runs in its own group so it never cancels the run a push started; it still runs every job, because a skipped gate would satisfy the required check. Concurrency cannot cancel across groups, so an edit run on a head that a later push replaces finishes on its own commit; it never gates the new head. An edit run therefore costs a full suite next to the push run instead of discarding the push run's progress. Keep concurrency groups distinct across PRs and between development and release. Do not duplicate the same required suite on push, draft-state changes, schedules, or post-merge transitions without a specific failure mode to justify it. Do not enable a merge queue without demonstrated integration contention.
+- Use `AAS_TEST_SCOPE=macos-core` to select `macos_core` tests excluding PostgreSQL. Full runs use the default scope. Maintain separate macOS measurements in `tests/shard_weights.darwin.json`. Add OS, Python-version, or database-version matrix entries only to cover an actual support commitment. Reuse setup code when a matrix becomes necessary.
+- Cancel obsolete runs for the same PR and gate when a new head arrives or the base changes. An edit without a base change uses a separate `-edit` group and skips selection and its dependent jobs. The aggregator runs as `edit-noop` without evaluating results, so it cannot satisfy a protected check or cancel a push run. For every other event, including retargeting, publish `dev-gate` for `dev`, `release-gate` for `main`, and `stack-gate` for any other base. Keep concurrency groups distinct across PRs and between development and release. Do not duplicate the same required suite on push, draft-state changes, schedules, or post-merge transitions without a specific failure mode to justify it. Do not enable a merge queue without demonstrated integration contention.
 - Give jobs bounded timeouts and preserve useful failure logs. Reap child processes and disposable resources on failure, timeout, and cancellation. Infrastructure retries must be bounded and distinguishable from test retries; never retry an assertion until it happens to pass.
 - Measure queue time, setup/cache time, per-job duration, and total PR feedback time. Compare the same revision and representative cache states before and after a topology change; preserve serial verdict parity and a rollback path. Do this when changing the topology, not as a repeated ceremony on every PR. Do not promise a speedup without measurements.
 

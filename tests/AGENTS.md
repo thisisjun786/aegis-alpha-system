@@ -8,6 +8,13 @@ security and verifier behavior. Provider-neutral JSON fixtures are synthetic.
 The root `conftest.py` owns network, home, data-root and disposable DB isolation.
 
 ## CONVENTIONS
+- Mark standby-sensitive tests with `macos_core`. Development and stacked PRs run
+  one macOS shard with `AAS_TEST_SCOPE=macos-core` and the full Linux suite when
+  selected. Releases run four full macOS shards. Both scopes exclude `database`.
+  Keep platform-specific tests covered and justify any CI-text-only exceptions.
+- Workflow tests cover `edit-noop` for edits without a base change, `dev-gate` for
+  `dev`, `release-gate` for `main` and `stack-gate` otherwise. Only PRs into `dev`
+  may use auto-merge. Run `scripts/verify-workflows` for actionlint and zizmor.
 - **PostgreSQL tests are `database`** (current contracts; decisions 0010/0012).
   `tests/conftest.py` tags every test whose fixture closure includes `test_database`; a test
   that opens PostgreSQL any other way must carry `@pytest.mark.database` itself.
@@ -83,6 +90,9 @@ The root `conftest.py` owns network, home, data-root and disposable DB isolation
   `python -m tests.sharding merge run-*/durations-*.json` keeps the median of each file
   (it refuses inputs that leave out a weighed file the `-m "not database"` lane still runs,
   such as a missing shard; a deleted, renamed or wholly `database`-marked file leaves the table).
+  On macOS use `tests/shard_weights.darwin.json` (default table if absent).
+  Refresh with `python -m tests.sharding merge --platform darwin run-*/durations-*.json`
+  from full `test-durations-macos-<INDEX>` sets only. Never mix focused and full runs.
   A shard that ran a single file gave it the whole runner, so that measurement counts only
   when no shared run measured the file. An unsharded local `-m "not database"` run with
   `--test-durations-out tests/shard_weights.json` also writes the table.
