@@ -59,7 +59,9 @@ def make_standing_authority(
 
     key = Ed25519PrivateKey.generate()
     key_valid_from = AUTHORITY_NOW - timedelta(days=1)
-    key_valid_until = AUTHORITY_NOW + timedelta(days=370)
+    # Settlement compares against PostgreSQL's own clock, so the runtime suites
+    # run on real time; the synthetic key must not expire under them.
+    key_valid_until = AUTHORITY_NOW + timedelta(days=36500)
     document: dict[str, object] = {
         "contract": RECURRING_AUTHORITY_CONTRACT,
         "version": RECURRING_AUTHORITY_VERSION,

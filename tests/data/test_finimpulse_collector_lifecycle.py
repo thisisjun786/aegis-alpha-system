@@ -10,10 +10,10 @@ from __future__ import annotations
 import io
 import json
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta, tzinfo
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TextIO
+from typing import TYPE_CHECKING, Any, Self, TextIO
 from uuid import uuid4
 
 import pytest
@@ -25,6 +25,7 @@ from finimpulse_authority_support import (
     write_revocation,
 )
 from finimpulse_collector_support import (
+    GATE_EXPIRY,
     OBSERVED_AT,
     SYNTHETIC_CREDENTIAL,
     RecordingTransport,
@@ -417,6 +418,93 @@ def test_stale_empty_receipt_reservation_is_reclaimed_without_another_owner_acti
     assert code == 0
     assert transport.calls == ["AAPL", "PLAB"]
     assert (outside / "receipt.json").stat().st_size > 0
+
+
+def run_with_host_clock(
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    host: datetime,
+    now: datetime | None,
+) -> tuple[int, str, list[str]]:
+    """Run one CLI collection while the collector's wall clock reads ``host``."""
+
+    class HostClock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromtimestamp(host.timestamp(), tz)
+
+    arguments, outside, identity_digest, gate_digest, authority_environ, _standing = cli_arguments(
+        tmp_path, "snap-gate-clock-001", monkeypatch
+    )
+    outside.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(
+        collector, "AUTHORIZED_IDENTITY_EXPORT_SHA256", frozenset({identity_digest})
+    )
+    monkeypatch.setattr(collector, "AUTHORIZED_GATE_ARTIFACT_SHA256", frozenset({gate_digest}))
+    monkeypatch.setattr(collector, "utc_now", lambda: host)
+    monkeypatch.setattr(cli_module, "datetime", HostClock)
+    transport = RecordingTransport("baseline")
+    stderr = io.StringIO()
+    code = cli_main(
+        arguments,
+        environ=_live_environ(
+            authority_environ,
+            AAS_DATABASE_URL=engine.url.render_as_string(hide_password=False),
+        ),
+        transport=transport,
+        stdout=io.StringIO(),
+        stderr=stderr,
+        now=now,
+    )
+    return code, stderr.getvalue(), transport.calls
+
+
+@pytest.mark.parametrize(
+    ("host", "now"),
+    [
+        # Past both the gate expiry and the synthetic signing key's validity.
+        pytest.param(GATE_EXPIRY + timedelta(days=3650), AUTHORITY_NOW, id="injected-clock"),
+        pytest.param(GATE_EXPIRY - timedelta(microseconds=1), None, id="wall-clock"),
+    ],
+)
+def test_unexpired_gate_admits_collection_on_the_effective_clock(
+    clean_postgres: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    host: datetime,
+    now: datetime | None,
+) -> None:
+    code, error, calls = run_with_host_clock(
+        clean_postgres, monkeypatch, tmp_path, host=host, now=now
+    )
+
+    assert code == 0, error
+    assert calls == ["AAPL", "PLAB"]
+
+
+@pytest.mark.parametrize(
+    ("host", "now"),
+    [
+        pytest.param(AUTHORITY_NOW, GATE_EXPIRY, id="injected-clock"),
+        pytest.param(GATE_EXPIRY, None, id="wall-clock"),
+    ],
+)
+def test_expired_gate_blocks_collection_on_the_effective_clock(
+    clean_postgres: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    host: datetime,
+    now: datetime | None,
+) -> None:
+    code, error, calls = run_with_host_clock(
+        clean_postgres, monkeypatch, tmp_path, host=host, now=now
+    )
+
+    assert code == PRECONDITION_EXIT
+    assert "G-B gate authorization has expired" in error
+    assert calls == []
 
 
 def test_usage_records_reconcile_reserved_and_actual_cost(
