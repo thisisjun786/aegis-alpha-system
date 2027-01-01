@@ -596,6 +596,14 @@ def _register_lifecycle(
     return "REGISTERED"
 
 
+def _request_clock(now: datetime | None) -> Callable[[], datetime]:
+    """Follow an injected clock; otherwise read the wall clock at every request."""
+
+    if now is None:
+        return lambda: datetime.now(UTC)
+    return lambda: now
+
+
 def main(  # noqa: PLR0913 - injectable production boundaries keep QA socketless
     argv: Sequence[str] | None = None,
     *,
@@ -684,9 +692,12 @@ def main(  # noqa: PLR0913 - injectable production boundaries keep QA socketless
             dataset_root=arguments.dataset_root,
             identity_export=identity_export,
             gate_evidence=gate_evidence,
+            # Only an injected clock is pinned. Otherwise the collector reads the
+            # wall clock itself, so gate expiry is judged at collection time.
+            observed_at=now,
             sleeper=time.sleep if sleeper is None else sleeper,
             standing_authority=live_authority,
-            request_clock=(lambda: datetime.now(UTC)) if request_clock is None else request_clock,
+            request_clock=_request_clock(now) if request_clock is None else request_clock,
         )
         # Write-ahead order: the receipt artifact is durable and hash-verified
         # before registration records its hash, so no registered hash can refer
