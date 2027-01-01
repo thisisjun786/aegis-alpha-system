@@ -2,8 +2,8 @@
 # Check .design-map/ with the pinned design-map CLI. Writes nothing to the checkout.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-repository=https://github.com/thisisjun786/design-map
-revision=2a935767973ed2a197b73e2ef9b2da1b78d09f30
+repository=https://github.com/thisisjun786/t3-daedalus
+revision=451ad2206a3f13f2605eb626dee8149ba0630326
 
 command -v node >/dev/null || { echo "verify-design-map: node 22 or newer is required" >&2; exit 1; }
 temp=$(mktemp -d)
